@@ -2,6 +2,7 @@
   "name": "@herdr-mobile/server",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "The herdr-mobile bridge: herdr-core socket -> world model -> WebSocket clients.",
   "main": "./dist/main.js",

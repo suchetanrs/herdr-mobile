@@ -2,6 +2,7 @@
   "name": "@herdr-mobile/protocol",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Typed messages shared by the herdr-mobile bridge and its web client.",
   "exports": {

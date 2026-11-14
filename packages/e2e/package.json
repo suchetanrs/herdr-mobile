@@ -2,6 +2,7 @@
   "name": "@herdr-mobile/e2e",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Playwright end-to-end suite: iPhone (WebKit), Android and desktop against the built bridge.",
   "scripts": {
