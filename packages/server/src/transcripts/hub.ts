@@ -1,6 +1,8 @@
-import type { ConversationMeta, ConversationSource } from '@herdr-mobile/protocol';
+import type { ConversationMeta, ConversationSource, SubagentInfo } from '@herdr-mobile/protocol';
 import { type Logger, silentLogger } from '../log.js';
+import { claudeSubagentFormat } from './claude.js';
 import type { Located } from './locate.js';
+import { listSubagents, subagentPath } from './subagents.js';
 import { type Batch, DEFAULT_PAGE, type Page, type PageOptions, type TailListener, TranscriptTail } from './tail.js';
 
 /** What a stream's owner (a WebSocket client) hears. */
@@ -9,6 +11,8 @@ export interface ConversationSubscriber {
   /** Start over with this page: a new session (`session`) or the file was replaced. */
   onReset(reason: 'session' | 'replaced', source: ConversationSource, page: Page): void;
   onClosed(reason: 'gone'): void;
+  /** The session's subagents changed. */
+  onSubagents?(list: SubagentInfo[]): void;
 }
 
 export interface ConversationHandle {
@@ -24,11 +28,13 @@ export interface ConversationHubOptions {
   pollMs?: number;
   /** Keep following a file this long after its last reader left (quick tab switches). */
   graceMs?: number;
+  /** How often the open sessions' subagent folders are looked at. */
+  subagentPollMs?: number;
 }
 
 export class ConversationError extends Error {
   constructor(
-    readonly code: 'not_found' | 'no_transcript',
+    readonly code: 'not_found' | 'no_transcript' | 'no_history',
     message: string,
   ) {
     super(message);
@@ -45,6 +51,12 @@ interface Sub {
   closed: boolean;
   /** Bumped on every switch, so a late page from the old file is dropped. */
   gen: number;
+  /** A subagent's stream: its id (the stream stays on that file; its session is `session`). */
+  subagent: string | null;
+  /** The session transcript whose subagents this stream lists. */
+  session: string;
+  /** The subagent list last sent (JSON). */
+  sentSubagents: string;
 }
 
 /**
@@ -57,6 +69,7 @@ export class ConversationHub {
   private readonly idle = new Map<string, NodeJS.Timeout>();
   private readonly subs = new Set<Sub>();
   private readonly log: Logger;
+  private subagentTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly opts: ConversationHubOptions) {
     this.log = opts.logger ?? silentLogger;
@@ -66,11 +79,27 @@ export class ConversationHub {
     return this.subs.size;
   }
 
-  async open(terminalId: string, client: ConversationSubscriber, turns: number): Promise<{ handle: ConversationHandle; page: Page }> {
-    const located = this.opts.locate(terminalId);
-    if (located === 'gone') throw new ConversationError('not_found', `no terminal ${terminalId}`);
-    if (!located) throw new ConversationError('no_transcript', `${terminalId} has no transcript the bridge can read`);
+  /**
+   * A terminal's conversation, or with `subagent` the transcript of that subagent of the terminal's session
+   * (only a file inside that session's own folder: see subagentPath).
+   */
+  async open(
+    terminalId: string,
+    client: ConversationSubscriber,
+    turns: number,
+    subagent?: string,
+  ): Promise<{ handle: ConversationHandle; page: Page; subagents: SubagentInfo[] }> {
+    const parent = this.opts.locate(terminalId);
+    if (parent === 'gone') throw new ConversationError('not_found', `no terminal ${terminalId}`);
+    if (!parent) throw new ConversationError('no_transcript', `${terminalId} has no transcript the bridge can read`);
+    let located = parent;
+    if (subagent !== undefined) {
+      const p = parent.format.id === 'claude' ? subagentPath(parent.source.path, subagent) : null;
+      if (!p) throw new ConversationError('no_history', 'History not available for this subagent');
+      located = { format: claudeSubagentFormat, source: { format: 'claude', session: parent.source.session, path: p } };
+    }
     const pageOpts = { ...DEFAULT_PAGE, turns };
+    const subagents = this.subagentsOf(parent.source.path);
     const sub: Sub = {
       terminalId,
       located,
@@ -80,9 +109,13 @@ export class ConversationHub {
       client,
       closed: false,
       gen: 0,
+      subagent: subagent ?? null,
+      session: parent.source.path,
+      sentSubagents: JSON.stringify(subagents),
     };
     sub.listener = this.listenerFor(sub);
     this.subs.add(sub);
+    this.pollSubagents();
     await sub.tail.start();
     const page = await sub.tail.join(sub.listener, pageOpts);
     // Closed while the page was read (its terminal went away): no stream to hand out.
@@ -97,7 +130,7 @@ export class ConversationHub {
       more: (before, n) => sub.tail.older(before, { ...pageOpts, turns: n }),
       close: () => this.drop(sub),
     };
-    return { handle, page };
+    return { handle, page, subagents };
   }
 
   /** Re-checks every stream's terminal (call on world changes). */
@@ -110,19 +143,56 @@ export class ConversationHub {
         sub.client.onClosed('gone');
         continue;
       }
-      // No transcript right now (the agent quit): keep showing the last one.
-      if (!now || now.source.path === sub.located.source.path) continue;
+      // No transcript right now (the agent quit): keep showing the last one. A subagent stays on its file.
+      if (!now || sub.subagent !== null || now.source.path === sub.located.source.path) continue;
+      sub.session = now.source.path;
       void this.switchTo(sub, now);
     }
   }
 
   stop(): void {
+    if (this.subagentTimer) clearInterval(this.subagentTimer);
+    this.subagentTimer = null;
     for (const sub of this.subs) sub.closed = true;
     this.subs.clear();
     for (const t of this.idle.values()) clearTimeout(t);
     this.idle.clear();
     for (const tail of this.tails.values()) tail.stop();
     this.tails.clear();
+  }
+
+  private subagentsOf(sessionPath: string): SubagentInfo[] {
+    try {
+      return listSubagents(sessionPath);
+    } catch (err) {
+      this.log.warn({ path: sessionPath, err: (err as Error).message }, 'could not list subagents');
+      return [];
+    }
+  }
+
+  /** While streams are open: tell each one when its session's subagents change. One listing per session per tick. */
+  private pollSubagents(): void {
+    if (this.subagentTimer) return;
+    this.subagentTimer = setInterval(() => {
+      if (this.subs.size === 0) {
+        if (this.subagentTimer) clearInterval(this.subagentTimer);
+        this.subagentTimer = null;
+        return;
+      }
+      const lists = new Map<string, string>();
+      for (const sub of [...this.subs]) {
+        if (sub.closed) continue;
+        let json = lists.get(sub.session);
+        if (json === undefined) {
+          json = JSON.stringify(this.subagentsOf(sub.session));
+          lists.set(sub.session, json);
+        }
+        if (json === sub.sentSubagents) continue;
+        sub.sentSubagents = json;
+        sub.client.onSubagents?.(JSON.parse(json) as SubagentInfo[]);
+      }
+    }, this.opts.subagentPollMs ?? 2000);
+    this.subagentTimer.unref?.();
   }
 
   private listenerFor(sub: Sub): TailListener {

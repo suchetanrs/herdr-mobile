@@ -17,12 +17,17 @@
  * result can arrive on its own (`results`): merge it into the tool item with that
  * id, or keep it until that item arrives (older page).
  *
+ * Subagents (v2): every stream also carries the list of subagents of the session
+ * it belongs to (`subagents` in conv.opened, then conv.subagents when it changes).
+ * conv.open with `subagent` (an agentId from that list) streams that subagent's
+ * own transcript instead, read only, with the same items, paging and live updates.
+ *
  * The bridge reads transcripts only; input still goes through the terminal
  * (`term.send`), so the agent's own permissions apply.
  */
 
-/** Bumped when a conversation message or item changes incompatibly; sent in `conv.opened`. */
-export const CONVERSATION_PROTOCOL_VERSION = 1;
+/** Bumped when a conversation message or item changes; sent in `conv.opened`. 2: subagents. */
+export const CONVERSATION_PROTOCOL_VERSION = 2;
 
 export const CONVERSATION_LIMITS = {
   /** Default and largest number of turns in one page. */
@@ -129,6 +134,8 @@ export interface ToolResult {
   /** Images in the result. */
   images?: number;
   truncated?: boolean;
+  /** Agent/Task results: the subagent this call started (its id in SubagentInfo). */
+  agentId?: string;
 }
 
 export interface ToolItem extends ItemBase {
@@ -156,6 +163,21 @@ export interface NoticeItem extends ItemBase {
 
 export type ConvItem = UserItem | AssistantItem | ThinkingItem | ToolItem | NoticeItem;
 
+/**
+ * A subagent of the session (Claude Code: <session>/subagents/agent-<id>.jsonl + its .meta.json).
+ * Nested subagents are listed too, with the subagent that started them in `parentAgentId`.
+ */
+export interface SubagentInfo {
+  agentId: string;
+  /** The Agent tool call that started it (in the transcript of the session, or of `parentAgentId`). */
+  toolUseId: string | null;
+  description: string | null;
+  agentType: string | null;
+  parentAgentId: string | null;
+  /** `running`: not finished and its transcript was written recently. */
+  status: 'running' | 'done';
+}
+
 /** A result for a tool item the client may not have yet. */
 export interface ToolResultUpdate {
   id: string;
@@ -170,6 +192,8 @@ export interface ConvOpen {
   terminalId: string;
   /** Turns in the first page (default CONVERSATION_LIMITS.defaultTurns). */
   turns?: number;
+  /** v2: stream this subagent's transcript (an agentId from `subagents`) instead of the terminal's own. */
+  subagent?: string;
 }
 
 export interface ConvMore {
@@ -207,6 +231,10 @@ export interface ConvOpened extends ConversationPage {
   meta: ConversationMeta;
   /** CONVERSATION_PROTOCOL_VERSION. */
   v: number;
+  /** The subagent this stream reads (as asked in conv.open). */
+  subagent?: string;
+  /** The session's subagents now (updates come as conv.subagents). */
+  subagents?: SubagentInfo[];
 }
 
 export interface ConvPage extends ConversationPage {
@@ -231,6 +259,13 @@ export interface ConvReset extends ConversationPage {
   meta: ConversationMeta;
 }
 
+/** The session's subagents changed (one started, finished, or the stream moved to another session). */
+export interface ConvSubagents {
+  t: 'conv.subagents';
+  stream: number;
+  subagents: SubagentInfo[];
+}
+
 export interface ConvClosed {
   t: 'conv.closed';
   stream: number;
@@ -241,11 +276,12 @@ export interface ConvError {
   t: 'conv.error';
   req?: number;
   stream?: number;
-  code: 'not_found' | 'no_transcript' | 'bad_request' | 'unavailable' | 'too_many';
+  /** `no_history`: the subagent asked for has no transcript the bridge can read. */
+  code: 'not_found' | 'no_transcript' | 'no_history' | 'bad_request' | 'unavailable' | 'too_many';
   message: string;
 }
 
-export type ConversationServerMessage = ConvOpened | ConvPage | ConvItems | ConvReset | ConvClosed | ConvError;
+export type ConversationServerMessage = ConvOpened | ConvPage | ConvItems | ConvReset | ConvSubagents | ConvClosed | ConvError;
 
 /**
  * Upserts `items` into `list` (keyed by id): known ids are replaced in place,

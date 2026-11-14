@@ -113,7 +113,7 @@ flowchart LR
 | `packages/server` | The bridge: herdr-core socket → world model → WebSocket/REST; serves the built web app. |
 | `packages/web` | The PWA: Vite + React + xterm.js, Herdr's graphite design (see packages/web/README.md). |
 | `packages/e2e` | Playwright end-to-end suite: iPhone (WebKit), Android (Pixel 7) and desktop viewports. |
-| `deploy/` | The systemd `--user` unit template. |
+| `deploy/` | The systemd `--user` unit templates (bridge, herdr-core at boot). |
 
 ## Commands
 
@@ -143,6 +143,15 @@ absolute fnm Node 22 path in the unit (no shell profile needed; `NODE_BIN=/abs/n
 when that works without sudo, so the service starts at boot. Local settings go in `~/.config/herdr-mobile/env`
 (`KEY=value` lines, read by the unit). The service runs `packages/server/dist` from this checkout: after a new
 `npm run build`, run the script again (or `systemctl --user restart herdr-mobile`).
+
+The script also installs `deploy/herdr-core.service` (when `~/.local/bin/herdr-core` exists), which starts herdr-core at
+boot, so after a remote reboot the bridge has a core without anyone logging into the desktop. It runs
+`herdr-core server start`, which only prints the status when a core already runs (e.g. the one herdr-app started),
+and otherwise starts the core as its own `hc-serve-*` user unit: stopping or disabling `herdr-core.service` never
+stops the core, and nothing in it restarts one. The core is started from a login shell (`bash -l`, so `~/.profile`'s
+PATH) because every shell it opens later inherits its environment; desktop variables (DISPLAY, DBUS, SSH_AUTH_SOCK)
+are picked up per program from the user manager once you log in. The bridge unit `Wants=`/`After=` it, but still
+starts if it fails. `journalctl --user -u herdr-core` shows what it did.
 
 If Herdr isn't running, the bridge still starts, `/api/health` says `"status":"degraded"`, and it connects as soon as
 herdr-core is back (and again after every core restart).

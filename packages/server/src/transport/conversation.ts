@@ -38,7 +38,7 @@ export class ConversationSession {
     if (this.closed) return;
     switch (msg.t) {
       case 'conv.open':
-        void this.open(msg.req, msg.terminalId, turnsOf(msg.turns));
+        void this.open(msg.req, msg.terminalId, turnsOf(msg.turns), msg.subagent);
         return;
       case 'conv.more': {
         const h = this.streams.get(msg.stream);
@@ -68,7 +68,7 @@ export class ConversationSession {
     this.streams.clear();
   }
 
-  private async open(req: number, terminalId: string, turns: number): Promise<void> {
+  private async open(req: number, terminalId: string, turns: number, subagent: string | undefined): Promise<void> {
     // Opens still in flight count too (else concurrent opens get past the cap).
     if (this.streams.size + this.opening >= MAX_STREAMS) {
       this.error({ req }, 'too_many', `at most ${MAX_STREAMS} conversations per connection`);
@@ -77,7 +77,7 @@ export class ConversationSession {
     const stream = this.nextStream++;
     this.opening++;
     try {
-      const { handle, page } = await this.opts.hub.open(
+      const { handle, page, subagents } = await this.opts.hub.open(
         terminalId,
         {
           onBatch: (batch, meta) => {
@@ -97,8 +97,12 @@ export class ConversationSession {
             if (!this.streams.delete(stream)) return;
             this.reply({ t: 'conv.closed', stream, reason });
           },
+          onSubagents: (list) => {
+            if (this.streams.has(stream)) this.reply({ t: 'conv.subagents', stream, subagents: list });
+          },
         },
         turns,
+        subagent,
       );
       if (this.closed) {
         handle.close();
@@ -113,6 +117,8 @@ export class ConversationSession {
         source: handle.source,
         meta: page.meta,
         v: CONVERSATION_PROTOCOL_VERSION,
+        ...(subagent !== undefined ? { subagent } : {}),
+        subagents,
         ...pageOut(page),
       });
     } catch (err) {

@@ -165,6 +165,7 @@ export function parseClientMessage(text: string): ClientMessage | null {
   }
   if (t === 'term.appHistory' && !(isInt(m.req) && isInt(m.stream) && isOptInt(m.lines))) return null;
   if (t === 'conv.open' && !(isInt(m.req) && typeof m.terminalId === 'string' && isOptInt(m.turns))) return null;
+  if (t === 'conv.open' && m.subagent !== undefined && !(isId(m.subagent) && /^[A-Za-z0-9_-]+$/.test(m.subagent as string))) return null;
   if (t === 'conv.more' && !(isInt(m.req) && isInt(m.stream) && isInt(m.before) && isOptInt(m.turns))) return null;
   if (t === 'conv.close' && !isInt(m.stream)) return null;
   return v as ClientMessage;

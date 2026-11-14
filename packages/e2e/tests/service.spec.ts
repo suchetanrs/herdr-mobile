@@ -30,7 +30,7 @@ test.describe('production service', () => {
     const h = await (await request.get(`${SERVICE_URL}/api/health`, { headers: auth })).json();
     expect(h).toMatchObject({ ok: true, status: 'ok', core: { connected: true } });
     expect(h.core.version).toMatch(/^\d+\.\d+/);
-    expect(h.bridge).toMatchObject({ protocol: 1, conversationProtocol: 1 });
+    expect(h.bridge).toMatchObject({ protocol: 1, conversationProtocol: 2 });
     expect(h.bridge.node).toMatch(/^v22\./);
     expect(JSON.stringify(h)).not.toContain(token);
   });

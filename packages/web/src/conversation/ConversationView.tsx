@@ -1,4 +1,4 @@
-import type { ConversationMeta, ConvItem, NoticeItem, TerminalView, ThinkingItem, UserItem } from '@herdr-mobile/protocol';
+import type { ConversationMeta, ConvItem, NoticeItem, SubagentInfo, TerminalView, ThinkingItem, UserItem } from '@herdr-mobile/protocol';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon, type IconName } from '../components/Icon';
 import { useNow, useServices } from '../hooks/app';
@@ -7,17 +7,20 @@ import { speech } from '../lib/speech';
 import type { Conversation, ConversationState } from './client';
 import { Markdown } from './Markdown';
 import { SpeakButton, SpeechDock, useSpeech, useSpeechHighlight } from './ReadAloud';
-import { ToolCard } from './ToolCard';
+import { type SubagentLink, ToolCard } from './ToolCard';
 import '../styles/conversation.css';
 
-export function useConversation(terminalId: string): { conv: Conversation | null; state: ConversationState | null } {
+export function useConversation(
+  terminalId: string,
+  subagent: string | null = null,
+): { conv: Conversation | null; state: ConversationState | null } {
   const { conversations } = useServices();
   const [conv, setConv] = useState<Conversation | null>(null);
   useEffect(() => {
-    const c = conversations.open(terminalId);
+    const c = conversations.open(terminalId, subagent);
     setConv(c);
     return () => c.close();
-  }, [conversations, terminalId]);
+  }, [conversations, terminalId, subagent]);
   const state = useSyncExternalStore(
     useCallback((l: () => void) => (conv ? conv.subscribe(l) : () => {}), [conv]),
     () => conv?.get() ?? null,
@@ -164,6 +167,7 @@ const Row = memo(function Row({
   reply,
   replyId,
   owner,
+  sub,
 }: {
   it: ConvItem;
   cwd: string | null;
@@ -173,6 +177,8 @@ const Row = memo(function Row({
   /** The message this text belongs to (its last text's id), for the read-aloud highlight. */
   replyId: string | undefined;
   owner: string;
+  /** Agent cards: the subagent the call started (undefined: not an agent card, or the list isn't known). */
+  sub: SubagentLink | undefined;
 }) {
   switch (it.kind) {
     case 'user':
@@ -193,7 +199,7 @@ const Row = memo(function Row({
     case 'thinking':
       return <Thinking it={it} />;
     case 'tool':
-      return <ToolCard t={it} cwd={cwd} waiting={waiting} />;
+      return <ToolCard t={it} cwd={cwd} waiting={waiting} sub={sub} />;
     case 'notice':
       return <Notice it={it} />;
   }
@@ -252,7 +258,7 @@ function MetaBar({ meta, name }: { meta: ConversationMeta; name: string }) {
   );
 }
 
-function Working({ since, onStop }: { since: number | null; onStop: () => void }) {
+function Working({ since, onStop }: { since: number | null; onStop?: (() => void) | undefined }) {
   const now = useNow(1000);
   return (
     <div className="working-row" aria-live="polite">
@@ -262,10 +268,65 @@ function Working({ since, onStop }: { since: number | null; onStop: () => void }
         <i />
       </span>
       <span className="working-text">Working{since ? ` · ${formatDuration(now - since)}` : '…'}</span>
-      <button type="button" className="stop-btn" onClick={onStop} title="Press Esc in the terminal (interrupts the agent)">
-        <Icon name="stop" size={12} />
-        Stop
+      {onStop && (
+        <button type="button" className="stop-btn" onClick={onStop} title="Press Esc in the terminal (interrupts the agent)">
+          <Icon name="stop" size={12} />
+          Stop
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A subagent's name: its description, else its type. */
+export function subagentLabel(info: SubagentInfo | undefined): string {
+  return info?.description || (info?.agentType ? `${info.agentType} subagent` : 'Subagent');
+}
+
+/** Agent tool card -> the subagent it started: by the call id in its meta, else by the agentId in the call's result. */
+export function subagentOf(it: ConvItem, list: readonly SubagentInfo[]): SubagentInfo | null {
+  if (it.kind !== 'tool' || it.input.type !== 'agent') return null;
+  const agentId = it.result?.agentId;
+  return list.find((s) => s.toolUseId === it.id) ?? (agentId ? list.find((s) => s.agentId === agentId) : undefined) ?? null;
+}
+
+function SubagentHeader({
+  chain,
+  list,
+  onBack,
+  onCrumb,
+}: {
+  chain: string[];
+  list: readonly SubagentInfo[];
+  onBack: () => void;
+  onCrumb: (depth: number) => void;
+}) {
+  const byId = new Map(list.map((s) => [s.agentId, s]));
+  const here = byId.get(chain[chain.length - 1] ?? '');
+  return (
+    <div className="sub-head">
+      <button type="button" className="sub-back" onClick={onBack} aria-label="Back to the parent conversation" title="Back">
+        <Icon name="chevron-left" size={16} />
       </button>
+      <div className="sub-titles">
+        <div className="sub-title">
+          {here?.status === 'running' && <span className="sub-dot" title="Working" />}
+          <span className="truncate">{here ? `Subagent: ${subagentLabel(here)}` : 'Subagent'}</span>
+        </div>
+        <nav className="sub-crumbs" aria-label="Subagent path">
+          <button type="button" onClick={() => onCrumb(0)}>
+            Main chat
+          </button>
+          {chain.slice(0, -1).map((id, i) => (
+            <span key={id}>
+              <Icon name="chevron-right" size={10} />
+              <button type="button" onClick={() => onCrumb(i + 1)}>
+                {subagentLabel(byId.get(id))}
+              </button>
+            </span>
+          ))}
+        </nav>
+      </div>
     </div>
   );
 }
@@ -279,13 +340,25 @@ export function ConversationView({
   t,
   onStop,
   onShowTerminal,
+  onOpenSubagent,
+  subagent,
 }: {
   t: TerminalView;
   /** Interrupt the agent (Esc). */
   onStop: () => void;
   onShowTerminal: () => void;
+  /** An agent card's Open: show that subagent's conversation. */
+  onOpenSubagent?: (agentId: string) => void;
+  /**
+   * A subagent's conversation (read only) instead of the agent's own: `chain` = the subagents opened, outermost
+   * first (this one last); `onCrumb(0)` = back to the main chat, `onCrumb(i)` = to chain[i - 1].
+   */
+  subagent?: { chain: string[]; onBack: () => void; onCrumb: (depth: number) => void };
 }) {
-  const { conv, state } = useConversation(t.id);
+  const agentId = subagent ? (subagent.chain[subagent.chain.length - 1] ?? null) : null;
+  const { conv, state } = useConversation(t.id, agentId);
+  // Speech and its highlight belong to one view: the main chat and each subagent's are separate.
+  const owner = agentId ? `${t.id}/${agentId}` : t.id;
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -296,26 +369,38 @@ export function ConversationView({
   const [away, setAway] = useState(false);
   const [unread, setUnread] = useState(0);
   const spoken = useSpeech();
-  useSpeechHighlight(spoken, t.id, content, scroller);
+  useSpeechHighlight(spoken, owner, content, scroller);
   // Reading stops (paused, resumable at the same sentence) when this view goes or the page is hidden.
   useEffect(() => {
     const hidden = () => {
-      if (document.visibilityState === 'hidden') speech.suspend(t.id);
+      if (document.visibilityState === 'hidden') speech.suspend(owner);
     };
-    const gone = () => speech.suspend(t.id);
+    const gone = () => speech.suspend(owner);
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', gone);
     return () => {
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('pagehide', gone);
-      speech.suspend(t.id);
+      speech.suspend(owner);
     };
-  }, [t.id]);
+  }, [owner]);
 
   const items = useMemo(() => (state?.items ?? []).filter(shownItem), [state?.items]);
   const replyText = useMemo(() => replies(items), [items]);
-  const working = t.status === 'working' || t.word === 'working';
-  const blocked = t.status === 'blocked' || t.word === 'blocked';
+  const subagents = state?.subagents ?? null;
+  const self = agentId ? subagents?.find((s) => s.agentId === agentId) : undefined;
+  const working = agentId ? self?.status === 'running' : t.status === 'working' || t.word === 'working';
+  const blocked = !agentId && (t.status === 'blocked' || t.word === 'blocked');
+  const links = useMemo(() => {
+    const out = new Map<string, SubagentLink>();
+    if (!subagents) return out;
+    for (const it of items) {
+      if (it.kind !== 'tool' || it.input.type !== 'agent') continue;
+      const info = subagentOf(it, subagents);
+      out.set(it.id, info ? { info, onOpen: onOpenSubagent ? () => onOpenSubagent(info.agentId) : null } : { info: null, onOpen: null });
+    }
+    return out;
+  }, [items, subagents, onOpenSubagent]);
   const waitingId = useMemo(() => {
     if (!blocked) return null;
     for (let i = items.length - 1; i >= 0; i--) {
@@ -385,40 +470,58 @@ export function ConversationView({
     return () => ro.disconnect();
   }, [shown]);
 
+  const head = subagent ? (
+    <SubagentHeader chain={subagent.chain} list={subagents ?? []} onBack={subagent.onBack} onCrumb={subagent.onCrumb} />
+  ) : null;
   if (!state || state.status === 'loading') {
     return (
       <div className="conv">
+        {head}
         <div className="conv-loading">
           <Icon name="spinner" size={16} spin />
-          Loading the conversation…
+          {agentId ? 'Loading the subagent’s conversation…' : 'Loading the conversation…'}
         </div>
       </div>
     );
   }
   if (state.status === 'none' || state.status === 'gone' || (state.status === 'error' && state.items.length === 0)) {
     return (
-      <div className="conversation-empty">
-        <Icon name="message" size={28} />
-        <h3>{state.status === 'error' ? 'Couldn’t load the conversation' : 'No conversation to show'}</h3>
-        <p>
-          {state.status === 'error'
-            ? (state.error ?? 'The bridge could not read the transcript.')
-            : state.status === 'gone'
-              ? 'This terminal is gone.'
-              : 'This agent has no transcript the bridge can read (only Claude Code’s, for now).'}
-        </p>
-        <button type="button" className="btn" onClick={onShowTerminal}>
-          <Icon name="terminal" size={13} />
-          Show the terminal
-        </button>
+      <div className={agentId ? 'conv' : undefined}>
+        {head}
+        <div className="conversation-empty">
+          <Icon name="message" size={28} />
+          <h3>
+            {state.status === 'error'
+              ? 'Couldn’t load the conversation'
+              : agentId && state.status === 'none'
+                ? 'History not available'
+                : 'No conversation to show'}
+          </h3>
+          <p>
+            {state.status === 'error'
+              ? (state.error ?? 'The bridge could not read the transcript.')
+              : state.status === 'gone'
+                ? 'This terminal is gone.'
+                : agentId
+                  ? 'The bridge can’t find a transcript for this subagent.'
+                  : 'This agent has no transcript the bridge can read (only Claude Code’s, for now).'}
+          </p>
+          {!agentId && (
+            <button type="button" className="btn" onClick={onShowTerminal}>
+              <Icon name="terminal" size={13} />
+              Show the terminal
+            </button>
+          )}
+        </div>
       </div>
     );
   }
 
-  const docked = spoken.owner === t.id && spoken.key !== null;
+  const docked = spoken.owner === owner && spoken.key !== null;
   return (
     <div className={`conv${docked ? ' speaking' : ''}`}>
-      <MetaBar meta={state.meta} name={t.name ?? t.title} />
+      {head}
+      <MetaBar meta={agentId ? { model: state.meta.model ?? null } : state.meta} name={t.name ?? t.title} />
       <div className="conv-scroll" ref={scroller} onScroll={onScroll}>
         <div className="conv-list" ref={content}>
           {state.before !== null ? (
@@ -427,9 +530,11 @@ export function ConversationView({
               {state.loadingOlder ? 'Loading earlier messages…' : 'Load earlier messages'}
             </button>
           ) : (
-            <div className="conv-start">Start of this session</div>
+            <div className="conv-start">{agentId ? 'Start of this subagent' : 'Start of this session'}</div>
           )}
-          {items.length === 0 && !working && <div className="conv-quiet">Nothing here yet. Send a message below.</div>}
+          {items.length === 0 && !working && (
+            <div className="conv-quiet">{agentId ? 'Nothing here yet.' : 'Nothing here yet. Send a message below.'}</div>
+          )}
           {items.map((it) => (
             <div key={it.id} className={`row row-${it.kind}${it.kind === 'notice' ? ` row-n-${it.notice}` : ''}`}>
               <Row
@@ -438,11 +543,12 @@ export function ConversationView({
                 waiting={it.id === waitingId}
                 reply={replyText.text.get(it.id) ?? null}
                 replyId={replyText.of.get(it.id)}
-                owner={t.id}
+                owner={owner}
+                sub={links.get(it.id)}
               />
             </div>
           ))}
-          {working && <Working since={t.statusMs} onStop={onStop} />}
+          {working && <Working since={agentId ? null : t.statusMs} onStop={agentId ? undefined : onStop} />}
           {blocked && !waitingId && (
             <div className="working-row blocked">
               <Icon name="circle-help" size={13} />

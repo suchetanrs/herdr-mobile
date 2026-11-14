@@ -17,7 +17,7 @@ import { useMediaQuery } from '../hooks/dom';
 import { useSwipe } from '../hooks/gestures';
 import { folder } from '../lib/format';
 import { accountLabel, program, shownStatus, spaceIdOf, spaceTerminals, tabLabel, terminalName } from '../lib/model';
-import { back, navigate } from '../lib/router';
+import { back, backBy, navigate } from '../lib/router';
 import { settings as settingsStore } from '../lib/settings';
 import { load, save } from '../lib/storage';
 import { runSteps } from '../terminal/answer';
@@ -59,11 +59,14 @@ const LANDSCAPE_PHONE = '(orientation: landscape) and (max-height: 500px)';
 export function AgentScreen({
   terminalId,
   view: asked,
+  sub: subRoute,
   embedded = false,
 }: {
   terminalId: string;
   /** From the address; none: the agent's default tab. */
   view?: View | undefined;
+  /** Subagents opened from the Conversation tab, outermost first. */
+  sub?: string[] | undefined;
   embedded?: boolean;
 }) {
   const world = useWorld();
@@ -74,6 +77,8 @@ export function AgentScreen({
   const landscape = useMediaQuery(LANDSCAPE_PHONE) && !embedded;
   const t = world.terminals[terminalId];
   const view = asked ?? defaultView(t);
+  const sub = view === 'conversation' ? (subRoute ?? []) : [];
+  const subRouteTo = (chain: string[]) => ({ name: 'agent' as const, terminalId, view: 'conversation' as const, sub: chain });
   const [ctrl, setCtrl] = useState<CtrlState>('off');
   const [keyboardOn, setKeyboardOn] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -234,7 +239,7 @@ export function AgentScreen({
   const body = (
     <>
       {!landscape && viewRow}
-      <div className="agent-body" style={chatStyle} {...(view === 'conversation' && !embedded ? swipe : {})}>
+      <div className="agent-body" style={chatStyle} {...(view === 'conversation' && !embedded && sub.length === 0 ? swipe : {})}>
         <ChunkBoundary key={view} what={view === 'terminal' ? 'terminal' : 'conversation'}>
           {view === 'terminal' ? (
             <Suspense
@@ -284,50 +289,77 @@ export function AgentScreen({
                 t={t}
                 onStop={() => terminals.keys(terminalId, ['esc']).catch((e) => fail("Couldn't press esc", e))}
                 onShowTerminal={() => pickView(terminalId, 'terminal')}
+                onOpenSubagent={(id) => navigate(subRouteTo([id]))}
               />
+              {/* Subagents opened from cards, each over the one it came from: the chats below keep their place. */}
+              {sub.map((_, i) => {
+                const chain = sub.slice(0, i + 1);
+                return (
+                  <div key={chain.join('/')} className="sub-layer">
+                    <ConversationView
+                      t={t}
+                      onStop={() => {}}
+                      onShowTerminal={() => pickView(terminalId, 'terminal')}
+                      onOpenSubagent={(id) => navigate(subRouteTo([...chain, id]))}
+                      subagent={{
+                        chain,
+                        onBack: () => back(subRouteTo(chain.slice(0, -1))),
+                        onCrumb: (d) => backBy(chain.length - d, subRouteTo(chain.slice(0, d))),
+                      }}
+                    />
+                  </div>
+                );
+              })}
               {/* The terminal, unseen, only to read the agent's question and its numbered answers for the approve bar. */}
               {blocked && <PromptProbe terminalId={terminalId} onPrompt={gotPrompt} apiRef={paneRef} />}
             </Suspense>
           )}
         </ChunkBoundary>
       </div>
-      <div className={`agent-input${landscape ? ' side' : ''}`}>
-        {/* The Terminal tab has none: there the person answers on the terminal itself (arrows, quick keys, typing). */}
-        {blocked && view === 'conversation' && (
-          <ApproveBar prompt={prompt} onSteps={answer} reading={!promptRead && !readTimedOut} offline={!live} />
-        )}
-        <div className="agent-input-row">
-          <Composer
-            terminalId={terminalId}
-            coarse={coarse}
-            placeholder={blocked ? (typingIntoOther(prompt) ? 'Type your answer' : 'Answer or message') : 'Message'}
-            onSend={send}
-            onCtrlChar={(ch) => {
-              if (ctrlRef.current === 'off') return false;
-              const k = ctrlKeyName(ch);
-              if (!k) return false;
-              releaseCtrl();
-              terminals.keys(terminalId, [k]).catch((e) => fail(`Couldn't press ${k}`, e));
-              return true;
-            }}
-          />
-          <KeyBar
-            onKey={pressKey}
-            ctrl={ctrl}
-            onCtrl={setCtrl}
-            keyboardOn={keyboardOn}
-            onKeyboard={
-              view === 'terminal'
-                ? () => {
-                    if (keyboardOn) apiRef.current?.blur();
-                    else apiRef.current?.focusKeyboard();
-                    setKeyboardOn(!keyboardOn);
-                  }
-                : undefined
-            }
-          />
+      {sub.length > 0 ? (
+        <div className="agent-input-note" role="note">
+          <Icon name="eye" size={13} />
+          Read only: subagents can’t be messaged. Go back to talk to the main agent.
         </div>
-      </div>
+      ) : (
+        <div className={`agent-input${landscape ? ' side' : ''}`}>
+          {/* The Terminal tab has none: there the person answers on the terminal itself (arrows, quick keys, typing). */}
+          {blocked && view === 'conversation' && (
+            <ApproveBar prompt={prompt} onSteps={answer} reading={!promptRead && !readTimedOut} offline={!live} />
+          )}
+          <div className="agent-input-row">
+            <Composer
+              terminalId={terminalId}
+              coarse={coarse}
+              placeholder={blocked ? (typingIntoOther(prompt) ? 'Type your answer' : 'Answer or message') : 'Message'}
+              onSend={send}
+              onCtrlChar={(ch) => {
+                if (ctrlRef.current === 'off') return false;
+                const k = ctrlKeyName(ch);
+                if (!k) return false;
+                releaseCtrl();
+                terminals.keys(terminalId, [k]).catch((e) => fail(`Couldn't press ${k}`, e));
+                return true;
+              }}
+            />
+            <KeyBar
+              onKey={pressKey}
+              ctrl={ctrl}
+              onCtrl={setCtrl}
+              keyboardOn={keyboardOn}
+              onKeyboard={
+                view === 'terminal'
+                  ? () => {
+                      if (keyboardOn) apiRef.current?.blur();
+                      else apiRef.current?.focusKeyboard();
+                      setKeyboardOn(!keyboardOn);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        </div>
+      )}
       {sheet && <TextSheet title={name} read={() => apiRef.current?.text() ?? ''} onClose={() => setSheet(false)} />}
     </>
   );

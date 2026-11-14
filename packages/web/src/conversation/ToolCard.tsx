@@ -1,8 +1,14 @@
-import type { DiffHunk, ToolInput, ToolItem, ToolResult } from '@herdr-mobile/protocol';
+import type { DiffHunk, SubagentInfo, ToolInput, ToolItem, ToolResult } from '@herdr-mobile/protocol';
 import { memo, type ReactNode, useMemo, useState } from 'react';
 import { Icon, type IconName } from '../components/Icon';
 import { highlight, langOfPath } from './highlight';
 import { Markdown } from './Markdown';
+
+/** An agent card's subagent: `info` null = the bridge found no transcript for it ("History not available"). */
+export interface SubagentLink {
+  info: SubagentInfo | null;
+  onOpen: (() => void) | null;
+}
 
 /** A path as the agent's folder sees it ("src/a.ts" inside it, "~/x" under home). */
 export function shortPath(p: string, cwd: string | null): string {
@@ -239,11 +245,14 @@ export const ToolCard = memo(function ToolCard({
   t,
   cwd,
   waiting,
+  sub,
 }: {
   t: ToolItem;
   cwd: string | null;
   /** The agent is blocked on this call (asking for permission). */
   waiting?: boolean;
+  /** Agent cards: the subagent's conversation, to open. */
+  sub?: SubagentLink | undefined;
 }) {
   const [open, setOpen] = useState<boolean | null>(null);
   const r = t.result;
@@ -292,6 +301,28 @@ export const ToolCard = memo(function ToolCard({
         <div className={`tool-preview${failed ? ' err' : ''}`}>
           <Icon name="corner-down-right" size={11} />
           <span>{preview}</span>
+        </div>
+      )}
+      {sub && (
+        <div className="tool-sub">
+          {sub.info ? (
+            <>
+              {sub.info.status === 'running' && (
+                <span className="sub-working">
+                  <span className="sub-dot" aria-hidden="true" />
+                  Working
+                </span>
+              )}
+              {sub.onOpen && (
+                <button type="button" className="sub-open" onClick={sub.onOpen} aria-label="Open the subagent’s conversation">
+                  Open
+                  <Icon name="chevron-right" size={12} />
+                </button>
+              )}
+            </>
+          ) : (
+            <span className="sub-none">History not available</span>
+          )}
         </div>
       )}
       {isOpen && hasBody && (

@@ -1,0 +1,38 @@
+# Starts herdr-core (Herdr's terminal server) at boot, so the bridge works after a reboot with nobody logged in
+# (needs linger, which scripts/install-service.sh turns on). Installed by scripts/install-service.sh (@REPO@).
+#
+# `herdr-core server start` (herdr-core 0.1.19, cli.rs + client.rs connect_starting) connects to the core's socket;
+# if a core answers it only prints `server.status` and exits, so this unit is a no-op while a core runs (e.g. the one
+# herdr-app starts at desktop login). Otherwise it starts `herdr-core serve` through systemd-run as its own transient
+# unit (hc-serve-*.service, platform/systemd.rs spawn), waits for the socket and exits. The core therefore never
+# lives in this unit's cgroup: stopping or disabling this unit can't stop the core. There is deliberately no
+# ExecStop (and nothing here may call `server stop/restart`: that would park the user's terminals).
+#
+# Environment: the core passes its own environment (minus systemd's service variables) to every shell it starts,
+# and refreshes DISPLAY/WAYLAND_DISPLAY/DBUS/SSH_AUTH_SOCK etc. from the user manager per program, so a desktop
+# login later still reaches new programs. At boot the user manager has only a bare environment, so the core is
+# started from a login shell (`bash -l` reads ~/.profile, which on Ubuntu puts ~/.local/bin on PATH) to match what
+# a desktop-started core inherits from the session.
+[Unit]
+Description=herdr-core at boot (no-op when it already runs)
+Documentation=file://@REPO@/docs/guide.md
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h
+# herdr-core only hands its core to the user manager for the default runtime dir (platform/systemd.rs manager()).
+Environment=XDG_RUNTIME_DIR=%t
+ExecStart=/bin/bash -lc 'exec %h/.local/bin/herdr-core server start'
+# The core gets 15 s to answer (client.rs START_WAIT); a slow ~/.profile on top.
+TimeoutStartSec=60
+Restart=on-failure
+RestartSec=10
+# Nothing of ours is left once ExecStart returns; never signal anything else.
+KillMode=process
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=herdr-core-boot
+
+[Install]
+WantedBy=default.target

@@ -246,7 +246,7 @@ export function Desktop({ route }: { route: Route }) {
         <ReconnectBanner />
         <div className="main-body">
           {route.name === 'agent' ? (
-            <AgentScreen key={route.terminalId} terminalId={route.terminalId} view={route.view} embedded />
+            <AgentScreen key={route.terminalId} terminalId={route.terminalId} view={route.view} sub={route.sub} embedded />
           ) : route.name === 'space' ? (
             <SpaceScreen spaceId={route.spaceId} embedded />
           ) : route.name === 'alerts' ? (

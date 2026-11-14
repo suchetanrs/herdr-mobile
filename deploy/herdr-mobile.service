@@ -4,8 +4,10 @@
 [Unit]
 Description=herdr-mobile bridge (Herdr on your phone)
 Documentation=file://@REPO@/docs/guide.md
-After=network-online.target
-Wants=network-online.target
+# herdr-core.service starts the core at boot (a no-op when it runs); Wants= so the bridge still starts if it fails
+# (it retries the core on its own).
+After=network-online.target herdr-core.service
+Wants=network-online.target herdr-core.service
 # Restart forever: never give up after a burst of crashes.
 StartLimitIntervalSec=0
 

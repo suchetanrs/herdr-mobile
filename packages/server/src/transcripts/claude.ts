@@ -35,7 +35,9 @@ import {
  *   attachment  queued_command (a prompt typed while the agent worked)
  *   custom-title / ai-title / cost-state / permission-mode: session facts
  * Sidechain entries (subagents' own messages) are left out: the Agent tool card
- * shows the subagent's task and report.
+ * shows the subagent's task and report. A subagent's own transcript
+ * (<session>/subagents/agent-<id>.jsonl, every entry a sidechain one) is read
+ * with `claudeSubagentFormat`, which keeps them.
  */
 
 /** Size limits for what one item carries to a phone. */
@@ -247,6 +249,9 @@ function blockText(content: unknown): { text: string; images: number } {
   return { text: parts.join('\n'), images };
 }
 
+/** A subagent's id as Claude Code writes it (agent-<id>.jsonl): kept to a safe file-name part. */
+export const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
 /** A tool result, read by its shape (`toolUseResult` holds the structured part). */
 export function toolResult(block: Obj, extra: unknown): ToolResult {
   const isError = block.is_error === true;
@@ -278,8 +283,9 @@ export function toolResult(block: Obj, extra: unknown): ToolResult {
     if (c.truncated) out.truncated = true;
     return out;
   }
-  const limits =
-    r && (typeof r.agentId === 'string' || typeof r.totalDurationMs === 'number') ? CLAUDE_LIMITS.agentOutput : CLAUDE_LIMITS.output;
+  const agentId = r && typeof r.agentId === 'string' && AGENT_ID.test(r.agentId) ? r.agentId : null;
+  if (agentId) out.agentId = agentId;
+  const limits = r && (agentId || typeof r.totalDurationMs === 'number') ? CLAUDE_LIMITS.agentOutput : CLAUDE_LIMITS.output;
   const c = clipLines(stripAnsi(body.text || (typeof extra === 'string' ? extra : '')), limits);
   out.text = c.text;
   if (c.truncated) out.truncated = true;
@@ -323,6 +329,8 @@ const userText = (t: UserText, id: string, ts: number | null, images = 0): ConvI
 };
 
 class ClaudeParser implements TranscriptParser {
+  /** A subagent's transcript: its sidechain entries are its conversation. */
+  constructor(private readonly sidechain = false) {}
   private readonly facts: ConversationMeta = {};
   private customTitle = false;
   private lastCompact: NoticeItem | null = null;
@@ -346,11 +354,11 @@ class ClaudeParser implements TranscriptParser {
   private read(e: Obj): ParsedEntry | null {
     switch (e.type) {
       case 'user':
-        return e.isSidechain === true ? null : this.user(e);
+        return this.skip(e) ? null : this.user(e);
       case 'assistant':
-        return e.isSidechain === true ? null : this.assistant(e);
+        return this.skip(e) ? null : this.assistant(e);
       case 'system':
-        return e.isSidechain === true ? null : this.system(e);
+        return this.skip(e) ? null : this.system(e);
       case 'attachment':
         return this.attachment(e);
       case 'custom-title': {
@@ -380,6 +388,10 @@ class ClaudeParser implements TranscriptParser {
       default:
         return null;
     }
+  }
+
+  private skip(e: Obj): boolean {
+    return e.isSidechain === true && !this.sidechain;
   }
 
   private idOf(e: Obj): string {
@@ -463,6 +475,10 @@ class ClaudeParser implements TranscriptParser {
           durationMs: num(e.thinkingDurationMs),
           ...(c.truncated ? { truncated: true } : {}),
         });
+      } else if (b.type === 'tool_use' && b.name === 'SubagentHandback' && isObj(b.input) && typeof b.input.message === 'string') {
+        // A background subagent's final report goes through this tool (Claude Code 2.1.3xx): shown as its reply.
+        const c = clip(b.input.message, CLAUDE_LIMITS.assistantChars);
+        items.push({ kind: 'assistant', id: bid, ts, text: c.text, model, ...(c.truncated ? { truncated: true } : {}) });
       } else if ((b.type === 'tool_use' || b.type === 'server_tool_use') && typeof b.id === 'string') {
         const name = str(b.name) ?? 'tool';
         const tool: ToolItem = { kind: 'tool', id: b.id, ts, name, input: toolInput(name, b.input) };
@@ -515,7 +531,7 @@ class ClaudeParser implements TranscriptParser {
   }
 
   private attachment(e: Obj): ParsedEntry | null {
-    if (e.isSidechain === true) return null;
+    if (this.skip(e)) return null;
     const a = isObj(e.attachment) ? e.attachment : null;
     if (a?.type !== 'queued_command') return null;
     const prompt = str(a.prompt);
@@ -564,6 +580,16 @@ export function configDirs(home: string): string[] {
     });
 }
 
+function turnStart(entry: unknown, sidechain: boolean): boolean {
+  if (!isObj(entry) || entry.type !== 'user' || entry.isMeta === true || entry.isCompactSummary === true) return false;
+  if (entry.isSidechain === true && !sidechain) return false;
+  const msg = isObj(entry.message) ? entry.message : null;
+  if (!msg) return false;
+  if (Array.isArray(msg.content) && msg.content.some((b) => isObj(b) && b.type === 'tool_result')) return false;
+  const t = classifyText(blockText(msg.content).text);
+  return t.kind === 'prompt' || t.kind === 'command' || t.kind === 'shell';
+}
+
 export const claudeFormat: TranscriptFormat = {
   id: 'claude',
   agents: ['claude'],
@@ -574,13 +600,7 @@ export const claudeFormat: TranscriptFormat = {
     return new ClaudeParser();
   },
   isTurnStart(entry) {
-    if (!isObj(entry) || entry.type !== 'user' || entry.isSidechain === true || entry.isMeta === true || entry.isCompactSummary === true)
-      return false;
-    const msg = isObj(entry.message) ? entry.message : null;
-    if (!msg) return false;
-    if (Array.isArray(msg.content) && msg.content.some((b) => isObj(b) && b.type === 'tool_result')) return false;
-    const t = classifyText(blockText(msg.content).text);
-    return t.kind === 'prompt' || t.kind === 'command' || t.kind === 'shell';
+    return turnStart(entry, false);
   },
   locateProcess(proc: AgentProcess, home: string) {
     if (proc.name !== 'claude') return null;
@@ -611,5 +631,18 @@ export const claudeFormat: TranscriptFormat = {
       }
     }
     return null;
+  },
+};
+
+/** A Claude Code subagent's own transcript: the same entries, all of them sidechain ones. */
+export const claudeSubagentFormat: TranscriptFormat = {
+  id: 'claude',
+  agents: [],
+  roots: claudeFormat.roots,
+  createParser() {
+    return new ClaudeParser(true);
+  },
+  isTurnStart(entry) {
+    return turnStart(entry, true);
   },
 };

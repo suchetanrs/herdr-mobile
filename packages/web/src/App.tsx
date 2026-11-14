@@ -75,7 +75,7 @@ function MobileScreen({ route }: { route: Route }) {
     case 'space':
       return <SpaceScreen spaceId={route.spaceId} />;
     case 'agent':
-      return <AgentScreen key={route.terminalId} terminalId={route.terminalId} view={route.view} />;
+      return <AgentScreen key={route.terminalId} terminalId={route.terminalId} view={route.view} sub={route.sub} />;
   }
 }
 
@@ -85,7 +85,7 @@ function parentOf(r: Route): Route | null {
     case 'spaces':
       return null;
     case 'agent':
-      return { name: 'spaces' };
+      return r.sub?.length ? { ...r, sub: r.sub.slice(0, -1) } : { name: 'spaces' };
     case 'files':
       return r.view
         ? { name: 'files', ...(r.space ? { space: r.space } : {}) }

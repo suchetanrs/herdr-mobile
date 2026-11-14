@@ -241,7 +241,7 @@ describe('bridge end to end (fake core)', () => {
     const auth = { headers: { authorization: `Bearer ${TOKEN}` } };
     const h = (await (await fetch(`http://${base}/api/health`, auth)).json()) as Json;
     expect(h).toMatchObject({ ok: true, status: 'ok', core: { connected: true, version: '0.1.18', reconnects: 0, lastError: null } });
-    expect(h.bridge).toMatchObject({ version: '0.1.0', protocol: 1, conversationProtocol: 1, node: process.version });
+    expect(h.bridge).toMatchObject({ version: '0.1.0', protocol: 1, conversationProtocol: 2, node: process.version });
     expect(JSON.stringify(h)).not.toContain(TOKEN);
     await core.close();
     await until(() => !bridge.store.world.core.connected);

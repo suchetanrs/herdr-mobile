@@ -1070,3 +1070,144 @@ div.notice,
 .conv.speaking .jump-pill {
   bottom: 104px;
 }
+
+/* Subagents: an agent card's Open row, and the read-only layer that shows a subagent's own conversation. */
+.tool-sub {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 6px 6px 30px;
+  font-size: var(--fs-xs);
+  color: var(--dim);
+}
+.sub-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--working);
+}
+.sub-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--working);
+  animation: sub-pulse 1.4s ease-in-out infinite;
+}
+@keyframes sub-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sub-dot {
+    animation: none;
+  }
+}
+.sub-open {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--canvas);
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.sub-open:hover,
+.sub-open:active {
+  background: var(--hover);
+}
+.sub-none {
+  margin-left: auto;
+  font-style: italic;
+}
+.sub-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+}
+.sub-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px calc(12px + var(--safe-right)) 4px calc(4px + var(--safe-left));
+  border-bottom: 1px solid var(--border);
+  background: var(--canvas);
+  min-width: 0;
+}
+.sub-back {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.sub-back:active,
+.sub-back:hover {
+  background: var(--hover);
+}
+.sub-titles {
+  min-width: 0;
+  flex: 1;
+}
+.sub-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  font-size: var(--fs-sm);
+  color: var(--foreground);
+  min-width: 0;
+}
+.sub-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.sub-crumbs > span {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.sub-crumbs button {
+  min-width: 0;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 3px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.agent-input-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px calc(14px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(14px + var(--safe-left));
+  border-top: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--dim);
+  font-size: var(--fs-xs);
+}

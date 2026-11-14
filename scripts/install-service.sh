@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs (or updates) the herdr-mobile bridge as a systemd --user service. Idempotent: safe to re-run
+# Installs (or updates) the herdr-mobile bridge as a systemd --user service, plus herdr-core.service
+# (starts herdr-core at boot). Idempotent: safe to re-run
 # after pulling or editing deploy/herdr-mobile.service. No sudo.
 #   scripts/install-service.sh            build if needed, install, enable, (re)start
 #   scripts/install-service.sh --no-build  skip `npm run build`
@@ -44,6 +45,25 @@ fi
 }
 
 mkdir -p "$UNIT_DIR"
+
+# herdr-core at boot (deploy/herdr-core.service). Starting it is a no-op while a core runs: it never stops or
+# restarts the core, so it is only enabled + started, never restarted.
+CORE_UNIT=herdr-core.service
+if [[ -x "$HOME/.local/bin/herdr-core" ]]; then
+  core_rendered="$(sed -e "s|@REPO@|$REPO|g" "$REPO/deploy/$CORE_UNIT")"
+  if [[ ! -f "$UNIT_DIR/$CORE_UNIT" ]] || [[ "$(cat "$UNIT_DIR/$CORE_UNIT")" != "$core_rendered" ]]; then
+    printf '%s\n' "$core_rendered" > "$UNIT_DIR/$CORE_UNIT"
+    echo "unit written: $UNIT_DIR/$CORE_UNIT"
+  else
+    echo "unit unchanged: $UNIT_DIR/$CORE_UNIT"
+  fi
+  systemctl --user daemon-reload
+  systemctl --user enable "$CORE_UNIT" >/dev/null 2>&1
+  systemctl --user start "$CORE_UNIT" || echo "note: $CORE_UNIT failed (journalctl --user -u $CORE_UNIT); the bridge retries the core"
+else
+  echo "note: no ~/.local/bin/herdr-core, so herdr-core isn't started at boot (start Herdr yourself)"
+fi
+
 rendered="$(sed -e "s|@NODE@|$NODE|g" -e "s|@REPO@|$REPO|g" "$TEMPLATE")"
 target="$UNIT_DIR/$UNIT_NAME"
 changed=0

@@ -11,5 +11,12 @@ if [[ -f "$target" ]]; then
 else
   echo "not installed"
 fi
+# herdr-core.service: disable only (never stop: stopping it is harmless, but the core keeps running either way).
+core="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/herdr-core.service"
+if [[ -f "$core" ]]; then
+  systemctl --user disable herdr-core.service >/dev/null 2>&1 || true
+  rm -f "$core"
+  echo "removed $core (herdr-core itself keeps running)"
+fi
 systemctl --user daemon-reload
 systemctl --user reset-failed "$UNIT_NAME" >/dev/null 2>&1 || true

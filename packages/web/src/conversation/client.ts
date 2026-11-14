@@ -5,6 +5,7 @@ import {
   type ConvItem,
   mergeItems,
   mergeResults,
+  type SubagentInfo,
   type ToolResult,
 } from '@herdr-mobile/protocol';
 import type { Connection } from '../lib/connection';
@@ -26,6 +27,8 @@ export interface ConversationState {
   epoch: number;
   /** Disconnected: what's shown may be behind until the stream re-opens. */
   stale: boolean;
+  /** The session's subagents; null until the bridge has said (older bridges never do). */
+  subagents: SubagentInfo[] | null;
 }
 
 const initial = (): ConversationState => ({
@@ -38,6 +41,7 @@ const initial = (): ConversationState => ({
   error: null,
   epoch: 0,
   stale: false,
+  subagents: null,
 });
 
 type Listener = () => void;
@@ -59,7 +63,13 @@ export class Conversation {
   constructor(
     readonly terminalId: string,
     private readonly client: ConversationClient,
-  ) {}
+    /** A subagent's transcript (its agentId) instead of the terminal's own conversation. */
+    readonly subagent: string | null = null,
+    /** The session's subagents as last heard (its header has a name before its own stream opens). */
+    subagents: SubagentInfo[] | null = null,
+  ) {
+    this.state = { ...this.state, subagents };
+  }
 
   get = (): ConversationState => this.state;
 
@@ -103,9 +113,13 @@ export class Conversation {
           stale: false,
           loadingOlder: false,
           epoch: same ? s.epoch : s.epoch + 1,
+          ...(m.subagents ? { subagents: m.subagents } : {}),
         });
         return;
       }
+      case 'conv.subagents':
+        this.set({ subagents: m.subagents });
+        return;
       case 'conv.reset':
         this.pending = new Map();
         this.set({
@@ -138,7 +152,7 @@ export class Conversation {
           return;
         }
         this.set({
-          status: m.code === 'no_transcript' ? 'none' : m.code === 'not_found' ? 'gone' : 'error',
+          status: m.code === 'no_transcript' || m.code === 'no_history' ? 'none' : m.code === 'not_found' ? 'gone' : 'error',
           error: m.message,
           loadingOlder: false,
         });
@@ -168,6 +182,8 @@ export class ConversationClient {
   private readonly open_ = new Set<Conversation>();
   private readonly byReq = new Map<number, Conversation>();
   private readonly byStream = new Map<number, Conversation>();
+  /** Each terminal's subagents as last heard on any of its streams. */
+  private readonly subagents = new Map<string, SubagentInfo[]>();
 
   constructor(
     private readonly conn: Connection,
@@ -177,8 +193,8 @@ export class ConversationClient {
     conn.onOpen(() => this.reopenAll());
   }
 
-  open(terminalId: string): Conversation {
-    const c = new Conversation(terminalId, this);
+  open(terminalId: string, subagent: string | null = null): Conversation {
+    const c = new Conversation(terminalId, this, subagent, subagent ? (this.subagents.get(terminalId) ?? null) : null);
     this.open_.add(c);
     this.sendOpen(c);
     return c;
@@ -210,7 +226,8 @@ export class ConversationClient {
     c.stream = null;
     c.req = this.nextReq++;
     this.byReq.set(c.req, c);
-    if (!this.conn.send({ t: 'conv.open', req: c.req, terminalId: c.terminalId })) c.markStale();
+    const open = { t: 'conv.open' as const, req: c.req, terminalId: c.terminalId, ...(c.subagent ? { subagent: c.subagent } : {}) };
+    if (!this.conn.send(open)) c.markStale();
   }
 
   private reopenAll(): void {
@@ -221,6 +238,11 @@ export class ConversationClient {
   }
 
   private onMessage(m: ConversationServerMessage): void {
+    if (m.t === 'conv.opened' && m.subagents) this.subagents.set(m.terminalId, m.subagents);
+    if (m.t === 'conv.subagents') {
+      const c = this.byStream.get(m.stream);
+      if (c) this.subagents.set(c.terminalId, m.subagents);
+    }
     if (m.t === 'conv.opened') {
       const c = this.byReq.get(m.req);
       this.byReq.delete(m.req);

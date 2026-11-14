@@ -97,7 +97,14 @@ describe('conversation streams over the WebSocket', () => {
     await until(() => c.msgs.some((m) => m.t === 'snapshot'));
     c.send({ t: 'conv.open', req: 1, terminalId: 't1', turns: 1 });
     const opened = await until(() => c.conv('conv.opened')[0]);
-    expect(opened).toMatchObject({ req: 1, terminalId: 't1', v: 1, source: { format: 'claude', session: 's1' }, meta: { title: 'demo' } });
+    expect(opened).toMatchObject({
+      req: 1,
+      terminalId: 't1',
+      v: 2,
+      subagents: [],
+      source: { format: 'claude', session: 's1' },
+      meta: { title: 'demo' },
+    });
     expect(opened.items.map((i) => (i as { text: string }).text)).toEqual(['second', 'two']);
     expect(opened.before).toBeGreaterThan(0);
 
