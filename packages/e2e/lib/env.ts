@@ -7,7 +7,12 @@ import { fileURLToPath } from 'node:url';
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 /** Scratch for the e2e instance (gitignored): its token, transcript, logs, pid. */
 export const WORK = path.join(REPO, '.test-tmp/e2e');
+export const POWER_SUPPLY = path.join(WORK, 'power_supply');
+/** The e2e bridge's clipboard (HERDR_MOBILE_CLIPBOARD=file:...): never the laptop's real one. */
+export const CLIPBOARD_FILE = path.join(WORK, 'clipboard.txt');
 export const STATE_FILE = path.join(WORK, 'state.json');
+/** The e2e bridge's archive (HERDR_MOBILE_ARCHIVE_FILE): never the user's real one the desktop mods read. */
+export const ARCHIVE_FILE = path.join(WORK, 'archived.json');
 /** Diagnostics reports sent to the e2e bridge. */
 export const DIAG_FILE = path.join(WORK, 'diag.jsonl');
 export const PID_FILE = path.join(WORK, 'bridge.pid');
@@ -130,6 +135,15 @@ async function healthy(url: string, core = false): Promise<boolean> {
 /** Starts the e2e bridge from the production build (packages/server/dist) and waits until it answers. */
 export async function startInstance(): Promise<number> {
   fs.mkdirSync(WORK, { recursive: true });
+  // A fake laptop battery (sysfs layout): 77%, charging.
+  for (const [name, files] of Object.entries({
+    BAT1: { type: 'Battery', present: '1', capacity: '77', status: 'Charging' },
+    ACAD: { type: 'Mains', online: '1' },
+  })) {
+    fs.mkdirSync(path.join(POWER_SUPPLY, name), { recursive: true });
+    for (const [f, v] of Object.entries(files)) fs.writeFileSync(path.join(POWER_SUPPLY, name, f), `${v}\n`);
+  }
+  fs.rmSync(ARCHIVE_FILE, { force: true });
   const log = fs.openSync(LOG_FILE, 'a');
   const child = spawn(process.execPath, [path.join(REPO, 'packages/server/dist/main.js')], {
     cwd: REPO,
@@ -149,6 +163,11 @@ export async function startInstance(): Promise<number> {
       HERDR_MOBILE_TRANSCRIPT_OVERRIDE: `${CONV_NAME}=${CONV_FILE}`,
       HERDR_MOBILE_AUTH_MAX_FAILURES: String(E2E_MAX_FAILURES),
       HERDR_MOBILE_AUTH_BLOCK_MS: String(E2E_BLOCK_MS),
+      // Never the laptop's real screen: lock/unlock taps in the suite go to an in-memory adapter.
+      HERDR_MOBILE_SCREEN_ADAPTER: 'fake',
+      HERDR_MOBILE_POWER_SUPPLY: POWER_SUPPLY,
+      HERDR_MOBILE_CLIPBOARD: `file:${CLIPBOARD_FILE}`,
+      HERDR_MOBILE_ARCHIVE_FILE: ARCHIVE_FILE,
     },
   });
   child.unref();

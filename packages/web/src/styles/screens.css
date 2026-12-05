@@ -993,6 +993,85 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* Upload: picked files go into the folder shown. */
+.fs-upload {
+  flex: none;
+  width: var(--touch);
+  height: var(--touch);
+  color: var(--accent);
+}
+.fs-upload:disabled {
+  opacity: 0.35;
+}
+/* Just uploaded: highlighted for a few seconds after the list refreshes. */
+.fs-row.fs-fresh {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  transition: background 600ms;
+}
+.up-list {
+  margin: 4px 0 8px;
+  padding: 2px 4px 6px;
+}
+.up-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch);
+  padding-left: 8px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.up-title {
+  flex: 1;
+  min-width: 0;
+}
+.up-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 8px;
+}
+.up-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.up-name {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.up-meta {
+  font-size: var(--fs-xs);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.up-failed .up-meta {
+  color: var(--blocked);
+}
+.up-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--hover);
+  overflow: hidden;
+}
+.up-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 200ms;
+}
+.up-ok {
+  flex: none;
+  color: var(--done, var(--accent));
+}
+.up-retry {
+  flex: none;
+}
 
 @media (min-width: 640px) {
   .scroll > * {
@@ -1206,10 +1285,53 @@
   text-align: left;
   color: inherit;
 }
-a.fs-dl {
+a.fs-dl,
+button.fs-dl {
   width: 40px;
   height: 40px;
   text-decoration: none;
+}
+button.fs-dl {
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+/* Download a folder as a zip: the confirm sheet. */
+.zip-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zip-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 6px;
+  min-height: 24px;
+}
+.zip-sub {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.zip-toggle {
+  padding: 0;
+  border-bottom: 0;
+}
+.zip-warn {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.zip-warn svg {
+  flex: none;
+  margin-top: 2px;
+}
+.zip-bad {
+  color: var(--blocked);
 }
 .file-viewer {
   position: fixed;
@@ -1410,4 +1532,119 @@ a.fs-dl {
   color: var(--foreground);
   font: inherit;
   font-size: 16px;
+}
+
+/* Laptop battery, bottom right of Spaces: small and muted, above the safe area; the list gets room below. */
+.battery-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.battery-float {
+  position: fixed;
+  right: calc(10px + var(--safe-right));
+  bottom: calc(8px + var(--safe-bottom));
+  z-index: 5;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--chrome);
+  border: 1px solid var(--border);
+  pointer-events: none;
+}
+.spaces-screen .scroll {
+  padding-bottom: calc(44px + var(--safe-bottom));
+}
+
+/* The laptop's clipboard (components/Clipboard.tsx). */
+.clip-text {
+  margin: 0;
+  max-height: min(46vh, calc(var(--vvh, 100dvh) - 300px));
+  min-height: 72px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--chrome);
+  color: var(--terminal-foreground);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-overflow-scrolling: touch;
+}
+.clip-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 72px;
+  margin: 0;
+  color: var(--muted);
+}
+.clip-bad {
+  color: var(--blocked);
+}
+.clip-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.clip-bytes {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.btn.clip-copy {
+  width: 100%;
+  height: 52px;
+  margin-top: 12px;
+  font-size: 16px;
+}
+
+/* Archive / Restore (components/ArchivedSection.tsx): folded at the bottom of a list, its rows greyed. */
+.archived-section {
+  margin-top: 14px;
+}
+.archived-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: var(--touch);
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
+  text-align: left;
+}
+.archived-head:hover,
+.archived-head:active {
+  color: var(--muted);
+}
+.archived-body {
+  opacity: 0.6;
+  filter: grayscale(1);
+}
+.archived-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 4px 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.archived-note span {
+  flex: 1;
+  min-width: 0;
 }

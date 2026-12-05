@@ -1,17 +1,22 @@
-import type { AgentStatus, SpaceView, TerminalView, World } from '@herdr-mobile/protocol';
+import { type AgentStatus, isArchived, type SpaceView, type TerminalView, type World } from '@herdr-mobile/protocol';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApproveBar } from '../components/ApproveBar';
+import { ArchivedSection } from '../components/ArchivedSection';
+import { BatteryPill } from '../components/Battery';
 import { ConnectionDot, HerdrMark } from '../components/Chrome';
+import { ClipboardButton } from '../components/Clipboard';
 import { Icon } from '../components/Icon';
 import { ProgramIcon } from '../components/ProgramIcon';
 import { PromptProbe } from '../components/PromptProbe';
+import { pressId, spacePressId } from '../components/RowMenu';
 import { AlertsButton, FilesButton, Screen, SettingsButton } from '../components/Screen';
+import { ScreenLockButton } from '../components/ScreenLock';
 import { SpaceTile } from '../components/SpaceTile';
 import { StatusGlyph } from '../components/Status';
-import { unreadId } from '../components/UnreadMenu';
 import { useDrafts, useLive, useNow, useServices, useWorld } from '../hooks/app';
 import { duration, plural } from '../lib/format';
 import {
+  archivedSpaces,
   attentionCounts,
   inbox,
   pinnedAgents,
@@ -52,7 +57,7 @@ export const AgentLine = memo(function AgentLine({ line, now }: { line: LineData
   const { t } = line;
   const status = shownStatus(t);
   return (
-    <button type="button" className="agent-line" onClick={() => navigate({ name: 'agent', terminalId: t.id })} data-press={unreadId(t)}>
+    <button type="button" className="agent-line" onClick={() => navigate({ name: 'agent', terminalId: t.id })} data-press={pressId(t)}>
       <ProgramIcon program={program(t)} size={15} />
       <span className="agent-line-name">
         <span className="truncate">{line.name}</span>
@@ -138,7 +143,12 @@ const SpaceCard = memo(
   }) {
     return (
       <div className={`space-card sec-${section}`}>
-        <button type="button" className="space-row" onClick={() => navigate({ name: 'space', spaceId: space.id })}>
+        <button
+          type="button"
+          className="space-row"
+          onClick={() => navigate({ name: 'space', spaceId: space.id })}
+          data-press={spacePressId(space)}
+        >
           <SpaceTile space={space} size={34} />
           <span className="space-row-text">
             <span className="space-row-name">
@@ -177,7 +187,12 @@ const SpaceCard = memo(
 /** An idle space: one compact row (Herdr's sidebar shows no mark for them either). */
 const SpaceLine = memo(function SpaceLine({ space, meta }: { space: SpaceView; meta: string }) {
   return (
-    <button type="button" className="space-line" onClick={() => navigate({ name: 'space', spaceId: space.id })}>
+    <button
+      type="button"
+      className="space-line"
+      onClick={() => navigate({ name: 'space', spaceId: space.id })}
+      data-press={spacePressId(space)}
+    >
       <SpaceTile space={space} size={26} />
       <span className="space-line-name truncate">{space.name}</span>
       {space.machine && <span className="machine-tag">{space.machine}</span>}
@@ -202,6 +217,7 @@ export function SpacesScreen({ embedded = false }: { embedded?: boolean }) {
   const now = useNow();
   const drafts = useDrafts();
   const groups = useMemo(() => inbox(world), [world]);
+  const archived = useMemo(() => archivedSpaces(world), [world]);
   const pinned = useMemo(() => {
     return pinnedAgents(world).map((t) => {
       const space = t.spaceId ? world.spaces[t.spaceId] : undefined;
@@ -218,7 +234,7 @@ export function SpacesScreen({ embedded = false }: { embedded?: boolean }) {
         if (sec.id === 'blocked')
           for (const s of sec.spaces)
             for (const t of spaceTerminals(world, s.id))
-              if (shownStatus(t) === 'blocked' && !t.parent && out.length < INLINE_ANSWERS) out.push(t.id);
+              if (shownStatus(t) === 'blocked' && !t.parent && !isArchived(world, t) && out.length < INLINE_ANSWERS) out.push(t.id);
     return out;
   }, [groups, world]);
 
@@ -240,7 +256,7 @@ export function SpacesScreen({ embedded = false }: { embedded?: boolean }) {
           {world.core.name ?? 'This computer'}
         </span>
       </div>
-      {groups.length === 0 && (
+      {groups.length === 0 && archived.length === 0 && (
         <div className="state-card">
           <Icon name={world.core.connected ? 'layers' : 'monitor'} size={22} />
           <h3>{world.core.connected ? 'No spaces yet' : 'Waiting for Herdr…'}</h3>
@@ -299,7 +315,7 @@ export function SpacesScreen({ embedded = false }: { embedded?: boolean }) {
                     section={sec.id}
                     meta={spaceMeta(world, s, sec.id)}
                     lines={spaceTerminals(world, s.id)
-                      .filter((t) => !t.parent && shownStatus(t) === sec.id)
+                      .filter((t) => !t.parent && shownStatus(t) === sec.id && !isArchived(world, t))
                       .slice(0, 4)
                       .map((t) => lineData(world, t, drafts))}
                     answers={answers}
@@ -311,6 +327,13 @@ export function SpacesScreen({ embedded = false }: { embedded?: boolean }) {
           ))}
         </div>
       ))}
+      <ArchivedSection where="spaces" count={archived.length}>
+        <div className="list-card">
+          {archived.map((s) => (
+            <SpaceLine key={s.id} space={s} meta={spaceMeta(world, s, 'idle', true)} />
+          ))}
+        </div>
+      </ArchivedSection>
     </div>
   );
   if (embedded) return <div className="main-page">{body}</div>;
@@ -318,10 +341,12 @@ export function SpacesScreen({ embedded = false }: { embedded?: boolean }) {
     <Screen
       bar={
         <header className="topbar">
+          <ScreenLockButton />
           <HerdrMark size={22} />
           <span className="topbar-title">Herdr</span>
           <ConnectionDot withLabel />
           <span className="spacer" />
+          <ClipboardButton />
           <FilesButton />
           <button type="button" className="icon-btn" onClick={() => navigate({ name: 'new' })} aria-label="New space">
             <Icon name="plus" size={19} />
@@ -330,8 +355,10 @@ export function SpacesScreen({ embedded = false }: { embedded?: boolean }) {
           <AlertsButton />
         </header>
       }
+      className="spaces-screen"
     >
       {body}
+      <BatteryPill className="battery-float" />
     </Screen>
   );
 }

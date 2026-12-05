@@ -1,3 +1,5 @@
+import type { Battery } from './battery.js';
+import type { ScreenLock } from './screen.js';
 import type { CoreInfo, SpaceView, TabView, TerminalView, World } from './world.js';
 
 /** One change to a `World`. Entities are replaced whole, never merged. */
@@ -9,7 +11,9 @@ export type PatchOp =
   | { op: 'delTab'; id: string }
   | { op: 'delTerminal'; id: string }
   | { op: 'spaceOrder'; value: string[] }
-  | { op: 'core'; value: CoreInfo };
+  | { op: 'core'; value: CoreInfo }
+  | { op: 'screen'; value: ScreenLock | null }
+  | { op: 'battery'; value: Battery | null };
 
 /** Applies ops to a world in place and returns it. Pure data, shared by server tests and clients. */
 export function applyPatch(world: World, ops: readonly PatchOp[]): World {
@@ -38,6 +42,12 @@ export function applyPatch(world: World, ops: readonly PatchOp[]): World {
         break;
       case 'core':
         world.core = o.value;
+        break;
+      case 'screen':
+        world.screen = o.value;
+        break;
+      case 'battery':
+        world.battery = o.value;
         break;
     }
   }

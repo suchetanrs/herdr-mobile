@@ -2,21 +2,29 @@ import type { AddressInfo, Socket } from 'node:net';
 import path from 'node:path';
 import Fastify, { type FastifyInstance, LogController } from 'fastify';
 import { ClaudeAccounts } from './accounts/accounts.js';
+import { ArchiveStore } from './archive/store.js';
 import { AttentionEngine } from './attention/engine.js';
 import { AuthLimiter } from './auth/limiter.js';
 import { SessionStore } from './auth/sessions.js';
 import { stripToken, TokenSource } from './auth/token.js';
+import { BatteryMonitor } from './battery/battery.js';
 import { ClaudeSettings } from './claude/settings.js';
+import { FileClipboard, XclipReader } from './clipboard/clipboard.js';
 import { type Config, DEFAULT_LIMITS } from './config.js';
 import { CoreClient } from './core/client.js';
 import { DiagLimiter, DiagLog } from './diag/log.js';
 import { FileBrowser } from './files/browse.js';
 import { Health } from './health.js';
+import { limitAlert } from './limits/alert.js';
+import { type LimitAgent, LimitWatcher } from './limits/watcher.js';
 import type { Logger } from './log.js';
 import { InPageSink } from './notify/inpage.js';
 import { NotifierHub } from './notify/notifier.js';
 import { NtfySink } from './notify/ntfy.js';
 import { ProgramNames } from './programs.js';
+import { FakeScreenAdapter } from './screen/fake.js';
+import { LogindScreenAdapter } from './screen/logind.js';
+import { ScreenMonitor } from './screen/monitor.js';
 import { SeenSync } from './seen/sync.js';
 import { markUnread } from './seen/unread.js';
 import { InstalledAgents, userShell } from './spaces/agents.js';
@@ -27,14 +35,17 @@ import { TabCreator } from './spaces/tabs.js';
 import { TerminalHub } from './terminal/hub.js';
 import { ConversationHub } from './transcripts/hub.js';
 import { TranscriptLocator } from './transcripts/locate.js';
+import { registerArchiveRoutes } from './transport/archive.js';
 import { registerClaudeRoutes } from './transport/claude.js';
+import { registerClipboardRoutes } from './transport/clipboard.js';
 import { ConversationSession } from './transport/conversation.js';
 import { registerDiagRoutes } from './transport/diag.js';
-import { registerFileRoutes } from './transport/files.js';
+import { longRequests, registerFileRoutes } from './transport/files.js';
 import { HostCheck } from './transport/guard.js';
 import { frameworkError, registerHttp } from './transport/http.js';
 import { ConnectionGate, isLoopback, NetworkListeners, peerMatcher } from './transport/listen.js';
 import { StreamLog } from './transport/log.js';
+import { registerScreenRoutes } from './transport/screen.js';
 import { rawRefusal, registerSecurityHeaders } from './transport/security.js';
 import { registerSpaceRoutes } from './transport/spaces.js';
 import { registerStatic, webBuildReader } from './transport/static.js';
@@ -42,7 +53,7 @@ import { TerminalSession } from './transport/terminal.js';
 import { WsTransport } from './transport/ws.js';
 import { AgentTimes } from './world/agentTimes.js';
 import { SpaceColors } from './world/colors.js';
-import { wordOf } from './world/status.js';
+import { isBusyWord, wordOf } from './world/status.js';
 import { WorldStore } from './world/store.js';
 
 export interface Bridge {
@@ -88,6 +99,8 @@ export function createBridge(config: Config): Bridge {
     clientErrorHandler: (err, socket) => {
       if ((err as NodeJS.ErrnoException).code === 'ECONNRESET' || socket.destroyed) return;
       const code = (err as NodeJS.ErrnoException).code;
+      // An upload in progress may take longer than the whole-request timeout; it has its own idle timer.
+      if (code === 'ERR_HTTP_REQUEST_TIMEOUT' && longRequests.has(socket as Socket)) return;
       const status = code === 'ERR_HTTP_REQUEST_TIMEOUT' ? 408 : code === 'HPE_HEADER_OVERFLOW' ? 431 : 400;
       if (socket.writable) socket.end(rawRefusal(status));
       setTimeout(() => socket.destroy(), 1000).unref();
@@ -146,6 +159,11 @@ export function createBridge(config: Config): Bridge {
   let colors: SpaceColors | null = null;
   let times: AgentTimes | null = null;
   let accounts: ClaudeAccounts | null = null;
+  let screen: ScreenMonitor | null = null;
+  let battery: BatteryMonitor | null = null;
+  const withBattery = !!config.powerSupply && config.powerSupply !== 'off';
+  let archive: ArchiveStore | null = null;
+  const withArchive = !!config.archiveFile && config.archiveFile !== 'off';
   const programNames = new ProgramNames(config.herdrAppDir);
   const store = new WorldStore({
     client,
@@ -161,7 +179,18 @@ export function createBridge(config: Config): Bridge {
       ? { accountOf: (id: string) => accounts?.get(id) ?? null, busyOf: (id: string) => accounts?.busy(id) ?? false }
       : {}),
     agentName: (app) => programNames.name(app),
+    ...(config.screen && config.screen !== 'off' ? { screen: () => screen?.state ?? null } : {}),
+    ...(withBattery ? { battery: () => battery?.state ?? null } : {}),
+    ...(withArchive ? { archived: () => archive?.state ?? { spaces: new Set<string>(), agents: new Set<string>() } } : {}),
   });
+  if (withArchive) archive = new ArchiveStore({ file: config.archiveFile as string, onChange: () => store.refresh(), logger });
+  if (withBattery) battery = new BatteryMonitor({ root: config.powerSupply as string, onChange: () => store.refresh(), logger });
+  if (config.screen && config.screen !== 'off') {
+    const adapter =
+      config.screen === 'logind' ? new LogindScreenAdapter() : config.screen === 'fake' ? new FakeScreenAdapter() : config.screen;
+    screen = new ScreenMonitor({ adapter, onChange: () => store.refresh(), logger });
+    if (config.screen === 'fake') logger.info({}, 'screen lock: fake adapter (tests)');
+  }
   colors = new SpaceColors(config.herdrAppDir, () => store.refresh(), logger);
   times = new AgentTimes(config.herdrAppDir, () => store.refresh(), logger);
   if (config.claudeAccounts) {
@@ -267,6 +296,33 @@ export function createBridge(config: Config): Bridge {
   store.on('patch', (ops) => ws.publish(log.patch(ops)));
   store.on('transitions', (t) => engine.onTransitions(t));
 
+  // Claude limits / logout: one alert per login (account name + plan, else its config file, else the agent).
+  const limitAgents = (): LimitAgent[] =>
+    Object.values(store.world.terminals)
+      .filter((t) => t.machine === null && (t.app === 'claude-code' || t.program === 'claude'))
+      .map((t) => {
+        const a = t.account;
+        const key = a && a.name !== '?' ? `account:${a.name}|${a.plan}` : `config:${accounts?.configOf(t.id) ?? t.id}`;
+        return { id: t.id, transcript: t.transcript, key };
+      });
+  const limitWatch = config.limitAlerts
+    ? new LimitWatcher({
+        agents: limitAgents,
+        onLimit: (e) => engine.raise(limitAlert(e, Date.now())),
+        screen: async (id) => {
+          const up = hub.upstream(id);
+          return up ? up.screen() : null;
+        },
+        logger,
+      })
+    : null;
+  if (limitWatch) {
+    store.on('transitions', (ts) => {
+      const ended = new Set(ts.filter((t) => isBusyWord(t.prev) && !isBusyWord(t.next)).map((t) => t.terminalId));
+      if (ended.size) void limitWatch.turnEnded(limitAgents().filter((a) => ended.has(a.id)));
+    });
+  }
+
   const health = new Health({ client, world: () => store.world, clients: () => ws.clientCount, webBuild });
   registerSecurityHeaders(http);
   registerHttp(http, {
@@ -321,6 +377,13 @@ export function createBridge(config: Config): Bridge {
     build: webBuild,
     logger,
   });
+  if (screen) registerScreenRoutes(http, { monitor: screen });
+  if (archive) registerArchiveRoutes(http, { archive, world: () => store.world, knows: (k, id) => store.knows(k, id), logger });
+  const clip = config.clipboard;
+  if (clip && clip !== 'off') {
+    const reader = clip === 'xclip' ? new XclipReader() : typeof clip === 'string' ? new FileClipboard(clip.slice(5)) : clip;
+    registerClipboardRoutes(http, { reader, logger });
+  }
   registerStatic(http, config.webDir);
   ws.attach(http.server);
 
@@ -338,6 +401,10 @@ export function createBridge(config: Config): Bridge {
       colors?.start();
       times?.start();
       accounts?.start();
+      limitWatch?.start();
+      screen?.start();
+      battery?.start();
+      await archive?.start();
       store.start();
       // The HTTP server itself listens on loopback only; every other address is a gated network listener.
       const host = isLoopback(config.host) ? config.host : '127.0.0.1';
@@ -358,6 +425,10 @@ export function createBridge(config: Config): Bridge {
       colors?.stop();
       times?.stop();
       accounts?.stop();
+      limitWatch?.stop();
+      screen?.stop();
+      battery?.stop();
+      archive?.stop();
       ws.close();
       hub.stop();
       conversations.stop();

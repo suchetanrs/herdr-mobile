@@ -14,6 +14,8 @@ const FALLBACK: Prompt = {
   ],
 };
 
+const firstLine = (q: string | null | undefined) => `${(q ?? 'Waiting for your answer').split('\n', 1)[0]?.trim() ?? ''}…`;
+
 const isNo = (label: string) => /^(no\b|deny|reject|cancel|don.?t)/i.test(label);
 
 /**
@@ -28,6 +30,7 @@ export function ApproveBar({
   reading = false,
   inline = false,
   offline = false,
+  minimizeScope,
 }: {
   prompt: Prompt | null;
   /** Types an answer (keys, a paste) into the agent's terminal. */
@@ -40,6 +43,8 @@ export function ApproveBar({
   inline?: boolean;
   /** Not connected: the question stays visible, answering waits. */
   offline?: boolean;
+  /** Offers a minimize button; minimized is remembered per question within this scope (the agent). */
+  minimizeScope?: string;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [typing, setTyping] = useState<string | null>(null);
@@ -58,6 +63,11 @@ export function ApproveBar({
   // Another question on screen: close the text field.
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the question.
   useEffect(() => setTyping(null), [questionKey]);
+  // Minimized for this agent's question only: a new question (or step) shows in full again. The card's state
+  // (a half-typed answer) stays in this component, so expanding brings it back.
+  const minimizeId = minimizeScope === undefined || inline ? null : `${minimizeScope}|${questionKey}`;
+  const [minimizedId, setMinimizedId] = useState<string | null>(null);
+  const minimized = minimizeId !== null && minimizedId === minimizeId;
 
   const run = async (steps: Step[], id: string) => {
     if (!steps.length) return;
@@ -141,6 +151,22 @@ export function ApproveBar({
     );
   };
 
+  if (minimized)
+    return (
+      <button
+        type="button"
+        className="approve-min"
+        aria-label="Show the question"
+        aria-expanded={false}
+        onClick={() => setMinimizedId(null)}
+      >
+        <span className="approve-min-text">
+          <span className="approve-min-who">Claude is asking:</span> {firstLine(p.question)}
+        </span>
+        <Icon name="chevron-up" size={16} />
+      </button>
+    );
+
   const question = <p className="approve-q">{reading ? 'Reading the question…' : (p.question ?? 'Waiting for your answer')}</p>;
 
   return (
@@ -175,6 +201,18 @@ export function ApproveBar({
           {busy === 'esc' ? <Icon name="spinner" size={12} spin /> : <span className="approve-key">esc</span>}
           Dismiss
         </button>
+        {minimizeId !== null && (
+          <button
+            type="button"
+            className="approve-minimize"
+            aria-label="Minimize the question"
+            aria-expanded={true}
+            title="Minimize to read the conversation"
+            onClick={() => setMinimizedId(minimizeId)}
+          >
+            <Icon name="chevron-down" size={16} />
+          </button>
+        )}
       </div>
       {!inline && question}
       {!inline && !reading && p.detail && <pre className="approve-detail">{p.detail.join('\n')}</pre>}

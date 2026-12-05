@@ -1,4 +1,4 @@
-import type { FsError, FsLookup } from '@herdr-mobile/protocol';
+import type { FsError, FsLookup, FsUploaded, FsZipPlan } from '@herdr-mobile/protocol';
 
 /** A refusal from the bridge (or no bridge), with its code for the page's message. */
 export class FsProblem extends Error {
@@ -28,6 +28,69 @@ export async function lookup(
   const body = (await r.json().catch(() => ({}))) as FsLookup & Partial<FsError>;
   if (!r.ok) throw new FsProblem(body.error ?? `The bridge said ${r.status}`, body.code ?? 'not-found');
   return body;
+}
+
+/** What zipping a folder would send (GET /api/fs/zip/plan): files, bytes, whether it is in a git repo. */
+export async function zipPlan(
+  folder: string,
+  skipIgnored: boolean,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<FsZipPlan> {
+  let r: Response;
+  try {
+    r = await fetcher(`/api/fs/zip/plan?${zipQuery(folder, skipIgnored)}`, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new FsProblem('Can’t reach the bridge right now', 'offline');
+  }
+  const body = (await r.json().catch(() => ({}))) as FsZipPlan & Partial<FsError>;
+  if (!r.ok) throw new FsProblem(body.error ?? `The bridge said ${r.status}`, body.code ?? 'not-found');
+  return body;
+}
+
+const zipQuery = (folder: string, skipIgnored: boolean) => new URLSearchParams({ path: folder, skipIgnored: skipIgnored ? '1' : '0' });
+
+/** Where a folder downloads from as a zip (made on the fly by the bridge). */
+export const zipUrl = (folder: string, skipIgnored: boolean) => `/api/fs/zip?${zipQuery(folder, skipIgnored)}`;
+
+/**
+ * Sends one picked file to `dir` on the laptop (POST /api/fs/upload, the file itself as the body, so the browser
+ * streams it from disk). XHR rather than fetch: only XHR reports upload progress (Safari included). Resolves
+ * with the name it was saved under (numbered if taken); rejects with an FsProblem, or an AbortError on abort().
+ */
+export function uploadFile(
+  dir: string,
+  file: Blob & { name: string },
+  onProgress: (sent: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<FsUploaded> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/fs/upload?${new URLSearchParams({ dir, name: file.name })}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('content-type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
+    xhr.onload = () => {
+      let body: Partial<FsUploaded & FsError> = {};
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status === 201 && body.kind === 'uploaded') resolve(body as FsUploaded);
+      else reject(new FsProblem(body.error ?? `The bridge said ${xhr.status}`, body.code ?? 'not-found'));
+    };
+    xhr.onerror = () => reject(new FsProblem('Can’t reach the bridge right now', 'offline'));
+    xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
+    if (signal) {
+      if (signal.aborted) return reject(new DOMException('Upload cancelled', 'AbortError'));
+      signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    }
+    xhr.send(file);
+  });
 }
 
 /** Where a file downloads from (same origin: the session cookie goes along). */
@@ -96,9 +159,9 @@ export function modified(ms: number | null, now = Date.now()): string {
 }
 
 /** Starts a download of `abs` (an <a download> click: the browser's own download, the session cookie included). */
-export function startDownload(abs: string, name: string): void {
+export function startDownload(abs: string, name: string, href = downloadUrl(abs)): void {
   const a = document.createElement('a');
-  a.href = downloadUrl(abs);
+  a.href = href;
   a.download = name;
   a.rel = 'noopener';
   a.style.display = 'none';

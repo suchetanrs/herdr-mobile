@@ -1,14 +1,18 @@
-import type { TerminalView, World } from '@herdr-mobile/protocol';
+import { isArchived, type SpaceView, type TerminalView, type World } from '@herdr-mobile/protocol';
 import { useMemo, useState } from 'react';
 import { AddButton, AddToSpace } from '../components/AddToSpace';
 import { TreeLines } from '../components/AgentRow';
+import { ArchivedSection } from '../components/ArchivedSection';
+import { BatteryPill } from '../components/Battery';
 import { ConnectionDot, HerdrMark, ReconnectBanner } from '../components/Chrome';
+import { ClipboardButton } from '../components/Clipboard';
 import { Icon } from '../components/Icon';
 import { ProgramIcon } from '../components/ProgramIcon';
+import { pressId, spacePressId } from '../components/RowMenu';
 import { AlertsButton, FilesButton } from '../components/Screen';
+import { ScreenLockButton, UnlockedBanner } from '../components/ScreenLock';
 import { SpaceTile } from '../components/SpaceTile';
 import { StatusGlyph } from '../components/Status';
-import { unreadId } from '../components/UnreadMenu';
 import { useNow, useWorld } from '../hooks/app';
 import { duration } from '../lib/format';
 import {
@@ -39,9 +43,24 @@ import { SpaceScreen } from './SpaceScreen';
 
 function SidebarSpaces({ world, activeSpace }: { world: World; activeSpace: string | null }) {
   const extra = unplacedSpace(world);
-  const spaces = [...world.spaceOrder.map((id) => world.spaces[id]).filter((s) => s !== undefined), ...(extra ? [extra] : [])];
+  const listed = [...world.spaceOrder.map((id) => world.spaces[id]).filter((s) => s !== undefined), ...(extra ? [extra] : [])];
+  const spaces = listed.filter((s) => !s.archived);
+  const archived = listed.filter((s) => s.archived);
   const multi = inbox(world).length > 1;
   let lastMachine: string | null | undefined;
+  const item = (s: SpaceView) => (
+    <button
+      type="button"
+      className={`sb-space${activeSpace === s.id ? ' active' : ''}`}
+      onClick={() => navigate({ name: 'space', spaceId: s.id })}
+      data-press={spacePressId(s)}
+    >
+      <SpaceTile space={s} />
+      <span className="sb-space-name">{s.name}</span>
+      <span className="spacer" />
+      {s.status && s.status !== 'idle' && <StatusGlyph status={s.status} compact />}
+    </button>
+  );
   return (
     <div className="sb-list">
       {spaces.map((s) => {
@@ -55,19 +74,15 @@ function SidebarSpaces({ world, activeSpace }: { world: World; activeSpace: stri
                 {s.machine ?? 'This computer'}
               </div>
             )}
-            <button
-              type="button"
-              className={`sb-space${activeSpace === s.id ? ' active' : ''}`}
-              onClick={() => navigate({ name: 'space', spaceId: s.id })}
-            >
-              <SpaceTile space={s} />
-              <span className="sb-space-name">{s.name}</span>
-              <span className="spacer" />
-              {s.status && s.status !== 'idle' && <StatusGlyph status={s.status} compact />}
-            </button>
+            {item(s)}
           </div>
         );
       })}
+      <ArchivedSection where="sb-spaces" count={archived.length}>
+        {archived.map((s) => (
+          <div key={s.id}>{item(s)}</div>
+        ))}
+      </ArchivedSection>
     </div>
   );
 }
@@ -76,20 +91,23 @@ function SidebarAgents({ world, activeAgent }: { world: World; activeAgent: stri
   const now = useNow();
   // Herdr's "Grouped by space" agents list: agents only, sub-agents nested under their parent.
   // Pinned agents first, in their own group, naming their space (agents mod `render`).
-  const groups = useMemo(() => {
+  // Archived agents (or in an archived space) go to "Archived" at the bottom, naming their space.
+  const { groups, archived } = useMemo(() => {
     const ids = [...world.spaceOrder, UNPLACED];
     const pinned = pinnedAgents(world);
     const out: Array<{ id: string; label: string; pinned: boolean; rows: ReturnType<typeof withSubAgents> }> = [];
+    const away: ReturnType<typeof withSubAgents> = [];
     if (pinned.length) out.push({ id: 'pinned', label: 'Pinned', pinned: true, rows: pinned.flatMap((t) => withSubAgents(world, t)) });
     for (const id of ids) {
       const space = spaceOf(world, id);
-      const rows = spaceTabs(world, id)
+      const tops = spaceTabs(world, id)
         .flatMap((g) => g.rows)
-        .filter((r) => r.depth === 0 && shownStatus(r.t) !== null && !r.t.pinned)
-        .flatMap((r) => withSubAgents(world, r.t));
+        .filter((r) => r.depth === 0 && shownStatus(r.t) !== null);
+      away.push(...tops.filter((r) => isArchived(world, r.t)).flatMap((r) => withSubAgents(world, r.t)));
+      const rows = tops.filter((r) => !r.t.pinned && !isArchived(world, r.t)).flatMap((r) => withSubAgents(world, r.t));
       if (space && rows.length) out.push({ id: space.id, label: space.name, pinned: false, rows });
     }
-    return out;
+    return { groups: out, archived: away };
   }, [world]);
   const row = (t: TerminalView, lines: string[], depth: number, inPinned: boolean) => {
     const space = inPinned && !depth && t.spaceId ? world.spaces[t.spaceId] : undefined;
@@ -99,7 +117,7 @@ function SidebarAgents({ world, activeAgent }: { world: World; activeAgent: stri
         key={t.id}
         className={`sb-agent${depth ? ' sub' : ''}${activeAgent === t.id ? ' active' : ''}${shownStatus(t) === 'idle' && activeAgent !== t.id ? ' idle' : ''}`}
         onClick={() => navigate({ name: 'agent', terminalId: t.id })}
-        data-press={unreadId(t)}
+        data-press={pressId(t)}
       >
         {depth > 0 && <TreeLines lines={lines} />}
         <ProgramIcon program={program(t)} size={depth ? 14 : 16} />
@@ -126,13 +144,18 @@ function SidebarAgents({ world, activeAgent }: { world: World; activeAgent: stri
         <Icon name="layers" size={14} />
       </div>
       <div className="sb-list">
-        {groups.length === 0 && <div className="sb-empty">No agent status yet. Agents show up here when they report their status.</div>}
+        {groups.length === 0 && archived.length === 0 && (
+          <div className="sb-empty">No agent status yet. Agents show up here when they report their status.</div>
+        )}
         {groups.map((g) => (
           <div key={g.id} className="sb-group">
             <div className="sb-group-head">{g.label}</div>
             {g.rows.map((r) => row(r.t, r.lines, r.depth, g.pinned))}
           </div>
         ))}
+        <ArchivedSection where="sb-agents" count={archived.filter((r) => r.depth === 0).length}>
+          {archived.map((r) => row(r.t, r.lines, r.depth, true))}
+        </ArchivedSection>
       </div>
     </div>
   );
@@ -153,6 +176,7 @@ function StatusBar({ world }: { world: World }) {
       </span>
       <span className="spacer" />
       <ConnectionDot withLabel />
+      <BatteryPill className="sbar-item" />
     </footer>
   );
 }
@@ -173,10 +197,12 @@ export function Desktop({ route }: { route: Route }) {
     <div className="desktop">
       <aside className="sidebar">
         <div className="sb-head">
+          <ScreenLockButton size={16} />
           <HerdrMark size={18} />
           <span className="sb-title">Herdr</span>
           <span className="spacer" />
           <ConnectionDot />
+          <ClipboardButton size={16} />
           <FilesButton size={16} />
           <AlertsButton />
         </div>
@@ -243,6 +269,7 @@ export function Desktop({ route }: { route: Route }) {
           )}
         </div>
         {adding && <AddToSpace spaceId={adding} onClose={() => setAdding(null)} />}
+        <UnlockedBanner />
         <ReconnectBanner />
         <div className="main-body">
           {route.name === 'agent' ? (

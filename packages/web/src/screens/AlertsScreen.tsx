@@ -67,7 +67,7 @@ export function AlertsScreen({ embedded = false }: { embedded?: boolean }) {
               onClick={() => navigate({ name: 'agent', terminalId: a.terminalId })}
               disabled={!t}
             >
-              <span className={`toast-dot bg-${a.kind === 'blocked' ? 'blocked' : 'accent'}`} />
+              <span className={`toast-dot bg-${a.kind !== 'done' ? 'blocked' : 'accent'}`} />
               <span className="alert-text">
                 <span className="alert-title">{a.title}</span>
                 <span className="alert-body">

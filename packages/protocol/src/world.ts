@@ -1,3 +1,6 @@
+import type { Battery } from './battery.js';
+import type { ScreenLock } from './screen.js';
+
 /**
  * The world as a client sees it: Herdr's spaces -> tabs -> panes -> terminals,
  * with the desktop's status rule already applied. Normalized: entities are keyed
@@ -38,6 +41,8 @@ export interface SpaceView {
   /** Most urgent status among the pane terminals of all its tabs. */
   status: AgentStatus | null;
   tabIds: string[];
+  /** Archived (archive.ts; visual only): true, else absent. */
+  archived?: boolean;
 }
 
 export interface TabView {
@@ -103,6 +108,8 @@ export interface TerminalView {
    * this machine only; absent or null when unknown, not Claude, or on another machine.
    */
   account?: AgentAccount | null;
+  /** Archived itself (archive.ts; visual only): true, else absent. Its space may be archived too: see isArchived. */
+  archived?: boolean;
 }
 
 /** Which Claude account an agent runs under, e.g. {name: "alice", plan: "pro"}. Nothing else is sent. */
@@ -127,6 +134,10 @@ export interface World {
   spaces: Record<string, SpaceView>;
   tabs: Record<string, TabView>;
   terminals: Record<string, TerminalView>;
+  /** The laptop's screen lock (screen.ts); null or absent: unknown (no graphical session, or an older bridge). */
+  screen?: ScreenLock | null;
+  /** The laptop's battery (battery.ts); null or absent: no battery, or an older bridge. */
+  battery?: Battery | null;
 }
 
 export function emptyWorld(): World {

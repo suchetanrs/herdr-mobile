@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { FsFile, FsListing } from '@herdr-mobile/protocol';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { completeFrom, crumbs, fileSize, modified, tildePath, typedToPath } from '../lib/files';
 import { sampleWorld } from '../test/fixtures';
@@ -42,7 +42,27 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
-      const q = new URL(url, 'http://x').searchParams;
+      const u = new URL(url, 'http://x');
+      const q = u.searchParams;
+      if (u.pathname === '/api/fs/zip/plan') {
+        asked.push(`plan ${q.get('path')} ${q.get('skipIgnored')}`);
+        const skip = q.get('skipIgnored') === '1';
+        const big = q.get('path')?.endsWith('/huge');
+        return new Response(
+          JSON.stringify({
+            kind: 'zip-plan',
+            path: q.get('path'),
+            name: 'code',
+            files: skip ? 3 : 1200,
+            bytes: big ? 5e9 : skip ? 2048 : 600 * 1024 * 1024,
+            truncated: !!big,
+            skipped: 0,
+            inRepo: true,
+            skipIgnored: skip,
+          }),
+          { status: 200 },
+        );
+      }
       let p = q.get('path') ?? '';
       asked.push(`${p}${q.get('hidden') ? ' +hidden' : ''}`);
       if (p === '~' || p === '') p = HOME;
@@ -159,7 +179,7 @@ describe("Files screen: git-ignored entries and a space's files", () => {
     const link = screen.getByRole('link', { name: 'Download notes.zip' });
     expect(link.classList.contains('fs-ignored')).toBe(true);
     const folder = screen.getByText('code').closest('button') as HTMLButtonElement;
-    expect(folder.classList.contains('fs-ignored')).toBe(true);
+    expect(folder.closest('.fs-row')?.classList.contains('fs-ignored')).toBe(true);
     fireEvent.click(folder);
     await screen.findByText('app.bin');
     expect(screen.getByRole('link', { name: 'Download app.bin' }).classList.contains('fs-ignored')).toBe(false);
@@ -339,5 +359,145 @@ describe('File viewer', () => {
       expect(screen.queryByRole('button', { name: `Open ${n}` }), n).toBeNull();
       expect(screen.getByRole('link', { name: `Download ${n}` }), n).toBeTruthy();
     }
+  });
+
+  it('a folder row has a download button: confirm sheet counts, the gitignore toggle recounts, Download starts the zip', async () => {
+    const clicks: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicks.push(`${this.getAttribute('href')} ${this.download}`);
+    });
+    renderWith(<FilesScreen />, sampleWorld());
+    await screen.findByText('notes.zip');
+    fireEvent.click(screen.getByRole('button', { name: 'Download code as a zip' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Download code as a zip' });
+    await waitFor(() => expect(sheet.textContent).toContain('3 files'));
+    expect(sheet.textContent).toContain('2.0 KB');
+    const toggle = screen.getByRole('checkbox', { name: /Leave out gitignored files/ }) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(sheet.textContent).toContain('1,200 files'));
+    expect(sheet.textContent).toMatch(/big download \(600 MB\)/);
+    expect(asked).toContain(`plan ${HOME}/code 1`);
+    expect(asked).toContain(`plan ${HOME}/code 0`);
+    fireEvent.click(screen.getByRole('button', { name: /^Download$/ }));
+    expect(clicks).toEqual([`/api/fs/zip?path=${encodeURIComponent(`${HOME}/code`)}&skipIgnored=0 code.zip`]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText(/the download starts in a moment/)).toBeTruthy();
+    click.mockRestore();
+  });
+
+  it('no size limit: a huge folder whose count stopped early says "at least", warns, and Download stays on', async () => {
+    tree[HOME] = dirOf(HOME, [['huge', 'dir']]);
+    renderWith(<FilesScreen />, sampleWorld());
+    fireEvent.click(await screen.findByRole('button', { name: 'Download huge as a zip' }));
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheet.textContent).toContain('At least 3 files'));
+    expect(sheet.textContent).toContain('4.7 GB+');
+    expect(sheet.textContent).toContain('big download');
+    expect(sheet.textContent).not.toContain('Too big');
+    expect((screen.getByRole('button', { name: /^Download$/ }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('Upload', () => {
+  /** A fake XHR: records each upload; the test finishes it with a status and body. */
+  class FakeXhr {
+    static all: FakeXhr[] = [];
+    url = '';
+    body: Blob | null = null;
+    status = 0;
+    responseText = '';
+    upload: { onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null } = { onprogress: null };
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    withCredentials = false;
+    headers: Record<string, string> = {};
+    open(_m: string, url: string) {
+      this.url = url;
+    }
+    setRequestHeader(k: string, v: string) {
+      this.headers[k] = v;
+    }
+    send(b: Blob) {
+      this.body = b;
+      FakeXhr.all.push(this);
+    }
+    abort() {
+      this.onabort?.();
+    }
+    finish(status: number, body: object) {
+      this.status = status;
+      this.responseText = JSON.stringify(body);
+      this.onload?.();
+    }
+  }
+  beforeEach(() => {
+    FakeXhr.all = [];
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+  });
+
+  it('the Upload button picks files (no accept filter); they go one after another with progress, rename shown, list refreshed and highlighted', async () => {
+    renderWith(<FilesScreen />, sampleWorld());
+    await screen.findByText('notes.zip');
+    const btn = screen.getByRole('button', { name: 'Upload files to this folder' });
+    const input = screen.getByTestId('fs-upload-input') as HTMLInputElement;
+    expect(input.type).toBe('file');
+    expect(input.multiple).toBe(true);
+    expect(input.hasAttribute('accept')).toBe(false);
+    const clicked = vi.spyOn(input, 'click');
+    fireEvent.click(btn);
+    expect(clicked).toHaveBeenCalled();
+    const a = new File(['hello'], 'notes.zip');
+    const b = new File(['x'.repeat(100)], 'pic.jpg');
+    Object.defineProperty(input, 'files', { value: [a, b], configurable: true });
+    fireEvent.change(input);
+    await waitFor(() => expect(FakeXhr.all.length).toBe(1));
+    const first = FakeXhr.all[0] as FakeXhr;
+    const q = new URL(first.url, 'http://x').searchParams;
+    expect(new URL(first.url, 'http://x').pathname).toBe('/api/fs/upload');
+    expect(q.get('dir')).toBe(HOME);
+    expect(q.get('name')).toBe('notes.zip');
+    expect(first.body).toBe(a);
+    screen.getByText('Uploading 1 of 2');
+    first.upload.onprogress?.({ loaded: 2, total: 5, lengthComputable: true });
+    await screen.findByText('40% of 5 B');
+    expect(screen.getByText('Waiting · 100 B')).toBeTruthy();
+    tree[HOME] = dirOf(HOME, [
+      ['code', 'dir'],
+      ['notes.zip', 'file'],
+      ['notes (1).zip', 'file'],
+      ['pic.jpg', 'file'],
+    ]);
+    first.finish(201, { kind: 'uploaded', name: 'notes (1).zip', path: `${HOME}/notes (1).zip`, bytes: 5 });
+    await waitFor(() => expect(FakeXhr.all.length).toBe(2));
+    await screen.findByText('Done · saved as notes (1).zip');
+    (FakeXhr.all[1] as FakeXhr).finish(201, { kind: 'uploaded', name: 'pic.jpg', path: `${HOME}/pic.jpg`, bytes: 100 });
+    await screen.findByText('Uploaded 2 of 2');
+    const row = await screen.findByRole('link', { name: 'Download notes (1).zip' });
+    await waitFor(() => expect(row.className).toContain('fs-fresh'));
+    expect(screen.getByRole('button', { name: 'Open pic.jpg' }).closest('.fs-row')?.className).toContain('fs-fresh');
+    expect(screen.getByRole('link', { name: 'Download notes.zip' }).className).not.toContain('fs-fresh');
+  });
+
+  it('a failure says why and offers Retry; Cancel stops the rest', async () => {
+    renderWith(<FilesScreen />, sampleWorld());
+    await screen.findByText('notes.zip');
+    const input = screen.getByTestId('fs-upload-input') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [new File(['1'], 'one.txt'), new File(['2'], 'two.txt')], configurable: true });
+    fireEvent.change(input);
+    await waitFor(() => expect(FakeXhr.all.length).toBe(1));
+    (FakeXhr.all[0] as FakeXhr).finish(507, { error: 'The laptop’s disk is full', code: 'no-space' });
+    await screen.findByText('Failed: The laptop’s disk is full');
+    await waitFor(() => expect(FakeXhr.all.length).toBe(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await screen.findByText('Cancelled');
+    screen.getByText('Uploaded 0 of 2 · 1 failed');
+    const list = document.querySelector('.up-list') as HTMLElement;
+    fireEvent.click(within(list).getAllByRole('button', { name: 'Retry' })[0] as HTMLElement);
+    await waitFor(() => expect(FakeXhr.all.length).toBe(3));
+    expect(new URL((FakeXhr.all[2] as FakeXhr).url, 'http://x').searchParams.get('name')).toBe('one.txt');
   });
 });

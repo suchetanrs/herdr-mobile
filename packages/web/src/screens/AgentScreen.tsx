@@ -1,10 +1,10 @@
 import type { TerminalView, World } from '@herdr-mobile/protocol';
-import { type CSSProperties, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AgentMenu } from '../components/AgentMenu';
 import { type View, ViewSwitch, ZoomButton } from '../components/AgentTools';
 import { ApproveBar } from '../components/ApproveBar';
 import { ChunkBoundary } from '../components/ChunkBoundary';
-import { Composer } from '../components/Composer';
+import { Composer, type ComposerControl, type ComposerState } from '../components/Composer';
 import { Icon } from '../components/Icon';
 import { type CtrlState, KeyBar, withCtrl } from '../components/KeyBar';
 import { ProgramIcon } from '../components/ProgramIcon';
@@ -15,6 +15,7 @@ import { TextSheet } from '../components/TextSheet';
 import { useLive, useLooking, useServices, useSettings, useWorld } from '../hooks/app';
 import { useMediaQuery } from '../hooks/dom';
 import { useSwipe } from '../hooks/gestures';
+import { driving as drivingStore } from '../lib/driving';
 import { folder } from '../lib/format';
 import { accountLabel, program, shownStatus, spaceIdOf, spaceTerminals, tabLabel, terminalName } from '../lib/model';
 import { back, backBy, navigate } from '../lib/router';
@@ -86,6 +87,20 @@ export function AgentScreen({
   const [api, setApi] = useState<TerminalApi | null>(null);
   const [sheet, setSheet] = useState(false);
   const apiRef = useRef<TerminalApi | null>(null);
+  const composer = useRef<ComposerControl | null>(null);
+  const [composerState, setComposerState] = useState<ComposerState>({ empty: true, sending: false });
+  const drivingOn = useSyncExternalStore(drivingStore.subscribe, drivingStore.get);
+  const composerField = useCallback(() => composer.current?.field() ?? null, []);
+  const composerSend = useCallback(() => composer.current?.submit(), []);
+  const drivingControls = useMemo(
+    () => ({
+      field: composerField,
+      send: composerSend,
+      canSend: !composerState.empty && !composerState.sending,
+      sending: composerState.sending,
+    }),
+    [composerField, composerSend, composerState],
+  );
   const ctrlRef = useRef(ctrl);
   ctrlRef.current = ctrl;
   const status = t ? shownStatus(t) : null;
@@ -226,7 +241,22 @@ export function AgentScreen({
           <Icon name="scan-text" size={17} />
         </button>
       </>
-    ) : null;
+    ) : (
+      <button
+        type="button"
+        className={`tool-btn drive-toggle${drivingOn ? ' on' : ''}`}
+        aria-pressed={drivingOn}
+        title="Driving mode: big Speak, Send and Listen buttons"
+        onClick={() => {
+          // What is on screen now counts as seen: Listen turns green only for later replies.
+          if (!drivingOn) drivingStore.setHeard(terminalId, null);
+          drivingStore.set(!drivingOn);
+        }}
+      >
+        <Icon name="car" size={17} />
+        <span className="drive-toggle-label">Driving mode</span>
+      </button>
+    );
   const viewRow = (
     <div className="view-tabs">
       <ViewSwitch view={view} onPick={(v) => pickView(terminalId, v)} />
@@ -290,6 +320,7 @@ export function AgentScreen({
                 onStop={() => terminals.keys(terminalId, ['esc']).catch((e) => fail("Couldn't press esc", e))}
                 onShowTerminal={() => pickView(terminalId, 'terminal')}
                 onOpenSubagent={(id) => navigate(subRouteTo([id]))}
+                driving={drivingOn && sub.length === 0 ? drivingControls : undefined}
               />
               {/* Subagents opened from cards, each over the one it came from: the chats below keep their place. */}
               {sub.map((_, i) => {
@@ -325,7 +356,13 @@ export function AgentScreen({
         <div className={`agent-input${landscape ? ' side' : ''}`}>
           {/* The Terminal tab has none: there the person answers on the terminal itself (arrows, quick keys, typing). */}
           {blocked && view === 'conversation' && (
-            <ApproveBar prompt={prompt} onSteps={answer} reading={!promptRead && !readTimedOut} offline={!live} />
+            <ApproveBar
+              prompt={prompt}
+              onSteps={answer}
+              reading={!promptRead && !readTimedOut}
+              offline={!live}
+              minimizeScope={terminalId}
+            />
           )}
           <div className="agent-input-row">
             <Composer
@@ -333,6 +370,8 @@ export function AgentScreen({
               coarse={coarse}
               placeholder={blocked ? (typingIntoOther(prompt) ? 'Type your answer' : 'Answer or message') : 'Message'}
               onSend={send}
+              control={composer}
+              onState={setComposerState}
               onCtrlChar={(ch) => {
                 if (ctrlRef.current === 'off') return false;
                 const k = ctrlKeyName(ch);

@@ -1,4 +1,14 @@
-import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useSettings } from '../hooks/app';
 import { useTapFocus } from '../hooks/gestures';
 import { drafts } from '../lib/drafts';
@@ -12,6 +22,18 @@ export function saveDraft(terminalId: string, text: string): void {
   drafts.set(terminalId, text);
 }
 
+/** For buttons outside the composer (driving mode): its text field, and its own send. */
+export interface ComposerControl {
+  field(): HTMLTextAreaElement | null;
+  /** Exactly what the send button does. */
+  submit(): void;
+}
+
+export interface ComposerState {
+  empty: boolean;
+  sending: boolean;
+}
+
 /**
  * The chat-style input: grows with its text, expands to half the screen,
  * keeps a draft per agent. On a hardware keyboard Enter sends and Shift+Enter
@@ -23,6 +45,8 @@ export function Composer({
   onSend,
   onCtrlChar,
   coarse,
+  control,
+  onState,
 }: {
   terminalId: string;
   placeholder: string;
@@ -32,6 +56,8 @@ export function Composer({
   onCtrlChar?: (ch: string) => boolean;
   /** Touch-first device: Enter makes a new line. */
   coarse: boolean;
+  control?: Ref<ComposerControl>;
+  onState?: (s: ComposerState) => void;
 }) {
   const settings = useSettings();
   const [text, setText] = useState(() => loadDraft(terminalId));
@@ -87,6 +113,10 @@ export function Composer({
       setSending(false);
     }
   };
+
+  useImperativeHandle(control, () => ({ field: () => ref.current, submit: () => void submit() }));
+  const empty = !text.trim();
+  useEffect(() => onState?.({ empty, sending }), [empty, sending, onState]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (!coarse || e.metaKey || e.ctrlKey)) {

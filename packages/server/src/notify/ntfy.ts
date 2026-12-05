@@ -35,6 +35,18 @@ export interface NtfySinkOptions {
 
 /** What goes to the server: ntfy's JSON publish format (POST to the server root). */
 export function ntfyMessage(alert: AttentionAlert, config: NtfyConfig): Record<string, unknown> {
+  if (alert.kind === 'limit') {
+    // Already generic (no names): the same words in private mode.
+    const msg: Record<string, unknown> = {
+      topic: config.topic,
+      title: alert.title,
+      message: alert.body ?? 'Open Herdr to see which.',
+      priority: 3,
+      tags: ['rotating_light'],
+    };
+    if (config.clickBase) msg.click = `${config.clickBase.replace(/\/+$/, '')}/#/a/${encodeURIComponent(alert.terminalId)}`;
+    return msg;
+  }
   const blocked = alert.kind === 'blocked';
   const msg: Record<string, unknown> = {
     topic: config.topic,
@@ -57,7 +69,8 @@ export class NtfySink implements Notifier {
   }
 
   async notify(alert: AttentionAlert): Promise<void> {
-    if (this.opts.isLooking?.(alert.terminalId)) return;
+    // A limit concerns every agent on that login, not just the one being looked at.
+    if (alert.kind !== 'limit' && this.opts.isLooking?.(alert.terminalId)) return;
     const now = (this.opts.now ?? Date.now)();
     while (this.sent.length > 0 && now - (this.sent[0] as number) > 60_000) this.sent.shift();
     if (this.sent.length >= (this.opts.perMinute ?? 20)) {

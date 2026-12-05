@@ -3,7 +3,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, appHome, readTextFile, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { exec, hc, home, appHome, readTextFile, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -58,6 +58,40 @@ const SORTS = [
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
+
+// Archive / Restore, shared with my-spaces and the phone app through one file (archive.py; the bridge
+// watches it). Visual only: archived agents keep running and still alert. "herdr-mobile.archived" mirrors
+// the file for both mods, so a change from a menu shows at once.
+const ARCHIVE_KEY = "herdr-mobile.archived";
+const archiveScript = () => `${appHome()}/mods/my-agents/archive.py`;
+const archivedNow = () => {
+  const d = shared(ARCHIVE_KEY);
+  return { spaces: new Set(d?.spaces ?? []), agents: new Set(d?.agents ?? []) };
+};
+function publishArchive(text) {
+  let d = null;
+  try { d = JSON.parse(text ?? "null"); } catch { return; }
+  const ids = (v) => (d?.version === 1 && Array.isArray(v) ? v.filter((x) => typeof x === "string").sort() : []);
+  const next = { spaces: ids(d?.spaces), agents: ids(d?.agents) };
+  if (JSON.stringify(next) !== JSON.stringify(shared(ARCHIVE_KEY) ?? null)) setShared(ARCHIVE_KEY, next);
+}
+async function setArchived(kind, id, on) {
+  const r = await exec("python3", ["-I", archiveScript(), "set", kind, id, on ? "on" : "off"]).catch(() => null);
+  if (r?.code === 0) publishArchive(r.stdout);
+}
+// The line (set from my-spaces' space menu): agents of spaces above it, one solid line, then the rest.
+// "herdr-mobile.line" = { below: the space it sits under, n: spaces above it then }; same reading as my-spaces.
+const LINE_KEY = "herdr-mobile.line";
+function lineOrder(arch) {
+  const sp = spaces().filter((s) => !arch.has(s.id));
+  return [...sp.filter((s) => !s.machine), ...sp.filter((s) => s.machine).sort((a, b) => (a.machine < b.machine ? -1 : a.machine > b.machine ? 1 : 0))].map((s) => s.id);
+}
+function lineAbove(order) {
+  const line = shared(LINE_KEY);
+  const i = line?.below ? order.indexOf(line.below) : -1;
+  const k = i >= 0 ? i + 1 : (line?.n ?? 0) - 1;
+  return k > 0 && k < order.length ? new Set(order.slice(0, k)) : null;
+}
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
 function duration(ms) {
@@ -76,7 +110,7 @@ function icon(p, size, color) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu || props()?.unread) return;
+    if (props()?.sortMenu || props()?.agentMenu) return;
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
@@ -106,6 +140,23 @@ export default class Agents extends View {
     this.busy = new Set();
     this.refreshBusy(cx);
     cx.timer.every(3000, (cx) => this.refreshBusy(cx));
+    this.archivedOpen = localStorage.getItem("archived.open") === "1";
+    cx.spawn(async (cx) => {
+      const r = await exec("python3", ["-I", archiveScript(), "path"]).catch(() => null);
+      this.archiveFile = r?.code === 0 && r.stdout.trim() ? r.stdout.trim() : `${home()}/.local/state/herdr-mobile/archived.json`;
+      this.refreshArchive(cx);
+    });
+    cx.timer.every(2000, (cx) => this.refreshArchive(cx));
+  }
+
+  refreshArchive(cx) {
+    if (!this.archiveFile) return;
+    cx.spawn(async () => {
+      const text = await readTextFile(this.archiveFile).catch(() => undefined);
+      if (text === undefined || text === this.archiveText) return;
+      this.archiveText = text;
+      publishArchive(text ?? "");
+    });
   }
 
   refreshBusy(cx) {
@@ -218,37 +269,55 @@ export default class Agents extends View {
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
   }
 
-  // Right-click on an agent: "Mark as unread" lowers herdr.seen to turn - 1
-  // (Herdr's docs/labels.md), so every client (the phone too) shows it done.
-  unreadMenu(t) {
-    const addr = props().unread;
+  // Right-click on an agent: "Mark as unread" lowers herdr.seen to turn - 1 (Herdr's docs/labels.md), so every
+  // client (the phone too) shows it done. "Archive" / "Restore" (the agent itself); in an archived space, "Restore space".
+  agentMenu(t) {
+    const p = props();
+    const addr = p.agentMenu;
+    const item = (id, label, act) => h_flex()
+      .id(id)
+      .h(31)
+      .px(8)
+      .rounded(7)
+      .items_center()
+      .text_color(t.foreground)
+      .hover((el) => el.bg(t.hover))
+      // Close once the write is done: closing a copy cancels its pending tasks.
+      .on_click((_e, cx) => cx.spawn(async () => {
+        await act();
+        closeOverlay(p.overlay);
+      }))
+      .child(label);
     return v_flex()
       .w_full()
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
-      .child(h_flex()
-        .id("unread")
-        .h(31)
-        .px(8)
-        .rounded(7)
-        .items_center()
-        .text_color(t.foreground)
-        .hover((el) => el.bg(t.hover))
-        .on_click(() => {
+      .children(this.menuItems(p).map(([id, label]) => item(id, label, async () => {
+        if (id === "unread") {
           const turn = terminals().find((x) => x.address === addr)?.turn ?? 0;
-          if (turn > 0) hc(["label", addr, `herdr.seen=${turn - 1}`]).catch(() => {});
-          closeOverlay(props().overlay);
-        })
-        .child("Mark as unread"));
+          if (turn > 0) await hc(["label", addr, `herdr.seen=${turn - 1}`]).catch(() => {});
+        } else if (id === "archive") await setArchived("agent", addr, true);
+        else if (id === "restore") await setArchived("agent", addr, false);
+        else if (id === "restore-space") await setArchived("space", p.space, false);
+      })));
   }
 
-  // Only a finished agent you've seen (idle, turn > 0) can be marked unread.
-  openUnread(a, cx) {
+  menuItems(p) {
+    return [
+      ...(p.unreadable ? [["unread", "Mark as unread"]] : []),
+      ...(p.own ? [["restore", "Restore"]] : p.spaceArchived ? [] : [["archive", "Archive"]]),
+      ...(p.spaceArchived ? [["restore-space", "Restore space"]] : []),
+    ];
+  }
+
+  // Mark as unread only for a finished agent you've seen (idle, turn > 0); Archive / Restore always.
+  openMenu(a, cx) {
     const turn = this.turns?.get(a.address) ?? 0;
-    if (a.status !== "idle" || turn < 1) return;
+    const arch = archivedNow();
+    const p = { agentMenu: a.address, space: a.space, unreadable: a.status === "idle" && turn >= 1, own: arch.agents.has(a.address), spaceArchived: arch.spaces.has(a.space) };
     cx.stop_propagation();
-    openOverlay({ mod: "my-agents", kind: "popup", width: 180, height: 50, props: { unread: a.address } });
+    openOverlay({ mod: "my-agents", kind: "popup", width: 180, height: 10 + 31 * this.menuItems(p).length, props: p });
   }
 
   peek(addr) {
@@ -307,7 +376,7 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
-    if (props()?.unread) return this.unreadMenu(t);
+    if (props()?.agentMenu) return this.agentMenu(t);
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents().map((a) => (this.busy.has(a.address) && (a.status === "done" || a.status === "idle") ? { ...a, status: "working" } : a));
@@ -323,14 +392,25 @@ export default class Agents extends View {
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
-    const pinned = list.filter((a) => a.pinned);
-    const rest = list.filter((a) => !a.pinned);
+    // Archived agents (or in an archived space) go to the "Archived" section at the bottom.
+    const arch = archivedNow();
+    const isArchived = (a) => arch.agents.has(a.address) || arch.spaces.has(a.space);
+    const archived = list.filter(isArchived);
+    const live = list.filter((a) => !isArchived(a));
+    const pinned = live.filter((a) => a.pinned);
+    const above = lineAbove(lineOrder(arch.spaces));
+    const unpinned = live.filter((a) => !a.pinned);
+    const top = above ? unpinned.filter((a) => above.has(a.space)) : unpinned;
+    const bottom = above ? unpinned.filter((a) => !above.has(a.space)) : [];
+    const split = top.length > 0 && bottom.length > 0;
+    const rest = [...top, ...bottom];
     list = [...pinned, ...rest];
-    setAgentOrder(list.map((a) => a.address));
+    const everyone = [...list, ...archived];
+    setAgentOrder(everyone.map((a) => a.address));
 
-    const withKids = (a, i) => {
+    const withKids = (a, i, dim = false) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
-      const r = row(a, i, subs);
+      const r = row(a, i, subs, dim);
       if (this.folded.has(a.address)) return [r];
       return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
     };
@@ -367,16 +447,16 @@ export default class Agents extends View {
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const leads = leadPanes(panes());
     const tabLabels = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, title(tab, leads.get(tab.id))]));
-    const labels = new Map(list.map(a => [a.address, tabLabels.get(a.tab) ?? (a.title || a.program?.name || "")]));
+    const labels = new Map(everyone.map(a => [a.address, tabLabels.get(a.tab) ?? (a.title || a.program?.name || "")]));
     const label = (a) => labels.get(a.address);
-    const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
+    const detail = new Map(everyone.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
     const seen = {};
-    for (const a of list) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
-    for (const a of list) {
+    for (const a of everyone) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
+    for (const a of everyone) {
       if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
     }
 
-    const row = (a, i, subs = []) => {
+    const row = (a, i, subs = [], dim = false) => {
       const pic = icon(a.program, 16, t.foreground);
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
@@ -391,7 +471,7 @@ export default class Agents extends View {
           .gap(4)
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          .on_mouse_down("right", (_e, cx) => this.openUnread(a, cx))
+          .on_mouse_down("right", (_e, cx) => this.openMenu(a, cx))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
@@ -417,7 +497,7 @@ export default class Agents extends View {
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
-      const full = byPriority || isPinned;
+      const full = byPriority || isPinned || dim;
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       return h_flex()
         .id(`ag-${a.address}`)
@@ -436,7 +516,7 @@ export default class Agents extends View {
           cx.notify();
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
-        .on_mouse_down("right", (_e, cx) => this.openUnread(a, cx))
+        .on_mouse_down("right", (_e, cx) => this.openMenu(a, cx))
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
@@ -444,7 +524,7 @@ export default class Agents extends View {
             cx.notify();
           })).child(pic)))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-          .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+          .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(dim ? t.dim : idle ? t.muted : t.foreground).child(name))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
@@ -459,8 +539,10 @@ export default class Agents extends View {
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
     for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
-      if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
+      const below = split && a === bottom[0];
+      if (below) groups.push({ id: "line" });
+      const id = (byPriority ? `sec-${r}` : `sp-${a.space}`) + (split && bottom.includes(a) ? ":below" : "");
+      if (!below && groups.at(-1)?.id === id) groups.at(-1).members.push(a);
       else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
     }
 
@@ -491,9 +573,42 @@ export default class Agents extends View {
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
-    const rows = collapsed
-      ? list.flatMap(withKids)
-      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
+    // "Archived N", folded until clicked (remembered); its rows greyed.
+    const archivedHeader = () => h_flex()
+      .id("archived")
+      .px(collapsed ? 0 : 8)
+      .pt(collapsed ? 0 : 8)
+      .h(collapsed ? 26 : 30)
+      .flex_none()
+      .gap(6)
+      .items_center()
+      .when(collapsed, (el) => el.justify_center())
+      .text_size(11)
+      .font_medium()
+      .text_color(t.dim)
+      .cursor_pointer()
+      .hover((s) => s.text_color(t.foreground))
+      .tooltip(this.archivedOpen ? "Hide archived agents" : "Show archived agents")
+      .on_click((_e, cx) => {
+        this.archivedOpen = !this.archivedOpen;
+        localStorage.setItem("archived.open", this.archivedOpen ? "1" : "0");
+        cx.notify();
+      })
+      .child(svg("mods/workspace-chrome/archive.svg").size(12).flex_none())
+      .when(!collapsed, (el) => el.child(div().child("Archived")))
+      .child(div().child(String(archived.length)))
+      .when(!collapsed, (el) => el.child(div().flex_1()).child(svg(`mods/workspace-chrome/chevron-${this.archivedOpen ? "down" : "right"}.svg`).size(11).flex_none()));
+    const archivedRows = !archived.length ? [] : [
+      archivedHeader(),
+      ...(this.archivedOpen ? [v_flex().flex_none().opacity(0.6).children(archived.flatMap((a, i) => withKids(a, list.length + i, true)))] : []),
+    ];
+    const lineRow = () => div().flex_none().h(1).my(5).bg("#ffffff");
+    const rows = [
+      ...(collapsed
+        ? list.flatMap((a, i) => [...(split && a === bottom[0] ? [lineRow()] : []), ...withKids(a, i)])
+        : groups.flatMap((g) => (g.id === "line" ? [lineRow()] : [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap((a) => withKids(a)))]))),
+      ...archivedRows,
+    ];
 
     return v_flex()
       .size_full()
@@ -525,7 +640,7 @@ export default class Agents extends View {
             ),
         ),
       )
-      .when(list.length === 0 && !collapsed, (el) =>
+      .when(everyone.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
       .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))

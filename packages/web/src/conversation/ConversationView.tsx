@@ -5,6 +5,7 @@ import { useNow, useServices } from '../hooks/app';
 import { copyText } from '../lib/copy';
 import { speech } from '../lib/speech';
 import type { Conversation, ConversationState } from './client';
+import { DrivingBar, type DrivingControls, type LatestMessage } from './DrivingBar';
 import { Markdown } from './Markdown';
 import { SpeakButton, SpeechDock, useSpeech, useSpeechHighlight } from './ReadAloud';
 import { type SubagentLink, ToolCard } from './ToolCard';
@@ -342,6 +343,7 @@ export function ConversationView({
   onShowTerminal,
   onOpenSubagent,
   subagent,
+  driving,
 }: {
   t: TerminalView;
   /** Interrupt the agent (Esc). */
@@ -354,6 +356,8 @@ export function ConversationView({
    * first (this one last); `onCrumb(0)` = back to the main chat, `onCrumb(i)` = to chain[i - 1].
    */
   subagent?: { chain: string[]; onBack: () => void; onCrumb: (depth: number) => void };
+  /** Driving mode is on: its big buttons at the top (the main chat only). */
+  driving?: DrivingControls | undefined;
 }) {
   const agentId = subagent ? (subagent.chain[subagent.chain.length - 1] ?? null) : null;
   const { conv, state } = useConversation(t.id, agentId);
@@ -387,6 +391,16 @@ export function ConversationView({
 
   const items = useMemo(() => (state?.items ?? []).filter(shownItem), [state?.items]);
   const replyText = useMemo(() => replies(items), [items]);
+  const latest = useMemo((): LatestMessage | null => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it?.kind !== 'assistant') continue;
+      const key = replyText.of.get(it.id);
+      const text = key ? replyText.text.get(key) : undefined;
+      return key && text !== undefined ? { key, text } : null;
+    }
+    return null;
+  }, [items, replyText]);
   const subagents = state?.subagents ?? null;
   const self = agentId ? subagents?.find((s) => s.agentId === agentId) : undefined;
   const working = agentId ? self?.status === 'running' : t.status === 'working' || t.word === 'working';
@@ -486,7 +500,7 @@ export function ConversationView({
   }
   if (state.status === 'none' || state.status === 'gone' || (state.status === 'error' && state.items.length === 0)) {
     return (
-      <div className={agentId ? 'conv' : undefined}>
+      <div className={agentId ? 'conv' : 'conv-empty-wrap'}>
         {head}
         <div className="conversation-empty">
           <Icon name="message" size={28} />
@@ -521,6 +535,7 @@ export function ConversationView({
   return (
     <div className={`conv${docked ? ' speaking' : ''}`}>
       {head}
+      {driving && !agentId && <DrivingBar terminalId={t.id} owner={owner} latest={latest} controls={driving} />}
       <MetaBar meta={agentId ? { model: state.meta.model ?? null } : state.meta} name={t.name ?? t.title} />
       <div className="conv-scroll" ref={scroller} onScroll={onScroll}>
         <div className="conv-list" ref={content}>

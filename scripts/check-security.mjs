@@ -2,6 +2,8 @@
 //
 // usage: node scripts/check-security.mjs [--target http://host:port ...] [--refused host:port ...] [--no-auto-refused]
 //          [--token-file path]   (or HERDR_MOBILE_TOKEN; default ~/.config/herdr-mobile/token)
+//          [--only clipboard]    (just the GET /api/clipboard probes on each target)
+//          [--only archive]      (just the POST /api/archive probes; they never archive anything)
 //
 // Every --target is probed as an unauthenticated client (app shell, health, API, WebSocket, Host names, cross-site,
 // source maps, headers, CORS, time and connection limits). With a token it also signs in once (POST /api/session),
@@ -21,7 +23,8 @@ const many = (flag) => args.flatMap((a, i) => (a === flag && args[i + 1] ? [args
 const targets = many('--target');
 if (targets.length === 0) targets.push('http://127.0.0.1:8787');
 const refusedArg = many('--refused');
-const autoRefused = !args.includes('--no-auto-refused');
+const only = many('--only')[0] ?? null;
+const autoRefused = !args.includes('--no-auto-refused') && !only;
 const tokenFile = many('--token-file')[0] ?? path.join(os.homedir(), '.config/herdr-mobile/token');
 let token = process.env.HERDR_MOBILE_TOKEN ?? null;
 if (!token) {
@@ -50,7 +53,7 @@ const MUST_HEADERS = {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** One request with exactly these headers on its own connection. */
-function req(base, pathname, { method = 'GET', headers = {}, body, host } = {}) {
+function req(base, pathname, { method = 'GET', headers = {}, body, host, raw = false, headersOnly = false, timeout = 8000 } = {}) {
   const u = new URL(base);
   return new Promise((resolve) => {
     const r = http.request(
@@ -61,12 +64,21 @@ function req(base, pathname, { method = 'GET', headers = {}, body, host } = {}) 
         method,
         headers: { host: host ?? u.host, ...headers },
         agent: false,
-        timeout: 8000,
+        timeout,
       },
       (res) => {
+        // Only the status and headers: hang up before the body (e.g. a zip of a big folder).
+        if (headersOnly) {
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: '' });
+          r.destroy();
+          return;
+        }
         const chunks = [];
         res.on('data', (d) => chunks.push(d));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+        res.on('end', () => {
+          const all = Buffer.concat(chunks);
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: all.toString('utf8'), ...(raw ? { raw: all } : {}) });
+        });
       },
     );
     r.on('timeout', () => r.destroy(new Error('timeout')));
@@ -201,6 +213,167 @@ async function fileChecks(get, cookie, T) {
     `HTTP ${host.status} ${host.headers['content-type']}`,
   );
   await viewChecks(get, cookie, T, secrets);
+  await zipChecks(get, cookie, T, secrets);
+  await uploadChecks(get, cookie, T, secrets);
+}
+
+/** A folder in the repo's .test-tmp for the upload checks (made and removed by them). */
+const uploadDir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '.test-tmp', 'check-security-upload');
+const uploadUrl = (dir, name) => `/api/fs/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(name)}`;
+const octet = { 'content-type': 'application/octet-stream' };
+
+/**
+ * Uploads with a session (tiny bodies): never into the secrets folder (any spelling, or a link to it), never into
+ * /proc /sys /dev, other sites refused; a real upload into a .test-tmp folder lands byte for byte, a second one with
+ * the same name is numbered. Everything made is removed.
+ */
+async function uploadChecks(get, cookie, T, secrets) {
+  const probeName = 'hm-check-security-upload.txt';
+  const planted = () => [probeName, 'hm-check-security-upload (1).txt'].filter((n) => fs.existsSync(path.join(secrets, n)));
+  fs.rmSync(uploadDir, { recursive: true, force: true });
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.symlinkSync(secrets, path.join(uploadDir, 'cfg-link'));
+  try {
+    for (const d of [secrets, '~/.config/herdr-mobile', '~/.config/./herdr-mobile/../herdr-mobile', path.join(uploadDir, 'cfg-link')]) {
+      const r = await get(uploadUrl(d, probeName), { method: 'POST', headers: { cookie, ...octet }, body: 'x' });
+      check(r.status === 403, T(`with the session: upload into ${d.replace(uploadDir, '.test-tmp/…')}: 403`), `HTTP ${r.status}`);
+    }
+    check(planted().length === 0, T('with the session: nothing was written into the secrets folder'));
+    for (const d of ['/proc', '/sys', '/dev']) {
+      const r = await get(uploadUrl(d, probeName), { method: 'POST', headers: { cookie, ...octet }, body: 'x' });
+      check(r.status === 400, T(`with the session: upload into ${d}: 400`), `HTTP ${r.status}`);
+    }
+    for (const h of [
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate' },
+      { origin: 'http://evil.example' },
+    ]) {
+      const r = await get(uploadUrl(uploadDir, 'cross.txt'), { method: 'POST', headers: { cookie, ...octet, ...h }, body: 'x' });
+      check(r.status === 403, T(`with the session: upload with ${JSON.stringify(h)}: 403`), `HTTP ${r.status}`);
+    }
+    check(!fs.existsSync(path.join(uploadDir, 'cross.txt')), T('with the session: refused cross-site uploads wrote nothing'));
+    const bad = await get(uploadUrl(uploadDir, '..'), { method: 'POST', headers: { cookie, ...octet }, body: 'x' });
+    check(bad.status === 400, T('with the session: upload named "..": 400'), `HTTP ${bad.status}`);
+    const one = await get(uploadUrl(uploadDir, '../hello.txt'), { method: 'POST', headers: { cookie, ...octet }, body: 'hello upload' });
+    const two = await get(uploadUrl(uploadDir, 'hello.txt'), { method: 'POST', headers: { cookie, ...octet }, body: 'second' });
+    const read = (n) => {
+      try {
+        return fs.readFileSync(path.join(uploadDir, n), 'utf8');
+      } catch {
+        return null;
+      }
+    };
+    check(
+      one.status === 201 && JSON.parse(one.body).name === 'hello.txt' && read('hello.txt') === 'hello upload',
+      T('with the session: upload into .test-tmp lands byte for byte (path parts in the name dropped)'),
+      `HTTP ${one.status}`,
+    );
+    check(
+      two.status === 201 &&
+        JSON.parse(two.body).name === 'hello (1).txt' &&
+        read('hello (1).txt') === 'second' &&
+        read('hello.txt') === 'hello upload',
+      T('with the session: a second upload with the same name is "hello (1).txt" (never overwrites)'),
+      `HTTP ${two.status}`,
+    );
+    check(
+      fs.readdirSync(uploadDir).every((n) => !n.includes('.upload-')),
+      T('with the session: no temp files left behind'),
+    );
+  } finally {
+    fs.rmSync(uploadDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Folder zips with a session: the secrets folder (any spelling) and its files refused for the count and the zip;
+ * other sites refused. There is no size limit, so a zip of ~/.config would stream gigabytes: only its headers are
+ * checked (then the connection is dropped), and the secrets exclusion is checked on a small fixture folder in the
+ * repo's .test-tmp holding links to the secrets folder and the token (never followed, so never in the zip).
+ */
+async function zipChecks(get, cookie, T, secrets) {
+  const q = encodeURIComponent;
+  for (const p of [secrets, '~/.config/herdr-mobile', '~/.config/herdr-mobile/', '~/.config/./herdr-mobile/../herdr-mobile']) {
+    for (const route of ['/api/fs/zip/plan', '/api/fs/zip']) {
+      const r = await get(`${route}?path=${q(p)}`, { headers: { cookie } });
+      check(r.status === 403 && (!token || !r.body.includes(token)), T(`with the session: ${route} of ${p}: 403`), `HTTP ${r.status}`);
+    }
+  }
+  const tokenFile = await get(`/api/fs/zip?path=${q(path.join(secrets, 'token'))}`, { headers: { cookie } });
+  check(tokenFile.status === 403, T('with the session: zip of ~/.config/herdr-mobile/token: 403'), `HTTP ${tokenFile.status}`);
+  for (const p of ['/proc', '/proc/self', '/dev', '/sys']) {
+    const r = await get(`/api/fs/zip?path=${q(p)}`, { headers: { cookie } });
+    check(r.status === 400, T(`with the session: zip of ${p}: 400`), `HTTP ${r.status}`);
+  }
+  for (const route of ['/api/fs/zip/plan', '/api/fs/zip']) {
+    const cross = await get(`${route}?path=${q('~/.config')}`, {
+      headers: { cookie, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' },
+    });
+    check(cross.status === 403, T(`with the session: cross-site ${route}: 403`), `HTTP ${cross.status}`);
+    const same = await get(`${route}?path=${q('~/.config')}`, {
+      headers: { cookie, 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate' },
+    });
+    check(same.status === 403, T(`with the session: same-site (other port) ${route}: 403`), `HTTP ${same.status}`);
+  }
+  const plan = await get(`/api/fs/zip/plan?path=${q('~/.config')}`, { headers: { cookie } });
+  check(
+    plan.status === 200 && plan.body.includes('"kind":"zip-plan"'),
+    T('with the session: count of ~/.config: 200'),
+    `HTTP ${plan.status}`,
+  );
+  check(!/"max(Bytes|Files)"/.test(plan.body), T('with the session: the count names no size limit'));
+  // No size limit: the zip of ~/.config starts (200, application/zip); hang up after the headers.
+  const big = await get(`/api/fs/zip?path=${q('~/.config')}`, { headers: { cookie }, headersOnly: true, timeout: 120_000 });
+  check(
+    big.status === 200 &&
+      big.headers['content-type'] === 'application/zip' &&
+      /^attachment; /.test(String(big.headers['content-disposition'])),
+    T('with the session: zip of ~/.config starts streaming (no 413; connection dropped after the headers)'),
+    `HTTP ${big.status}`,
+  );
+  // The one-zip-per-device slot frees when the client goes away.
+  await sleep(500);
+  const dir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '.test-tmp', 'check-security-zip');
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'hello');
+  fs.writeFileSync(path.join(dir, 'sub', 'b.txt'), 'world');
+  fs.symlinkSync(secrets, path.join(dir, 'cfg'));
+  fs.symlinkSync(path.join(secrets, 'token'), path.join(dir, 'sub', 'token'));
+  try {
+    const zip = await get(`/api/fs/zip?path=${q(dir)}`, { headers: { cookie }, raw: true });
+    const body = zip.raw ?? Buffer.alloc(0);
+    const names = zipNames(body);
+    const expected = ['check-security-zip/_skipped.txt', 'check-security-zip/a.txt', 'check-security-zip/sub/b.txt'];
+    check(
+      zip.status === 200 &&
+        JSON.stringify([...names].sort()) === JSON.stringify(expected) &&
+        (!token || !body.includes(token)) &&
+        !body.includes('HERDR_MOBILE_TOKEN'),
+      T('with the session: zip of a folder with links to the secrets folder and token: neither in the zip, no token bytes'),
+      `HTTP ${zip.status}, ${names.length} entries`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const etc = await get(`/api/fs/zip/plan?path=${q('/etc/ssl')}`, { headers: { cookie } });
+  check(etc.status === 200, T('with the session: count of /etc/ssl: 200'), `HTTP ${etc.status}`);
+}
+
+/** The entry names in a zip's central directory. */
+function zipNames(buf) {
+  const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (end < 0) return [];
+  const count = buf.readUInt16LE(end + 10);
+  let at = buf.readUInt32LE(end + 16);
+  const out = [];
+  for (let i = 0; i < count && at + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(at) !== 0x02014b50) break;
+    const n = buf.readUInt16LE(at + 28);
+    out.push(buf.subarray(at + 46, at + 46 + n).toString('utf8'));
+    at += 46 + n + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);
+  }
+  return out;
 }
 
 /**
@@ -271,6 +444,95 @@ async function viewChecks(get, cookie, T, secrets) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/**
+ * GET /api/clipboard: 401 without a session, 403 cross-site (with or without one); with the session it answers
+ * (200, or 503 when the laptop's clipboard can't be read), no-store. Only the byte count is printed, never the text.
+ */
+async function clipboardChecks(get, T, cookie) {
+  if (!cookie) {
+    const r = await get('/api/clipboard');
+    check(r.status === 401 && !r.body.includes('"text"'), T('GET /api/clipboard without a session: 401'), `HTTP ${r.status}`);
+    for (const headers of [
+      { origin: 'http://evil.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'script' },
+    ]) {
+      const x = await get('/api/clipboard', { headers });
+      check(x.status === 403, T(`cross-site GET /api/clipboard (${headers['sec-fetch-mode']}): 403`), `HTTP ${x.status}`);
+    }
+    return;
+  }
+  for (const headers of [
+    { cookie, origin: 'http://evil.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+    { cookie, 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'script' },
+  ]) {
+    const x = await get('/api/clipboard', { headers });
+    check(
+      x.status === 403 && !x.body.includes('"text"'),
+      T(`with the session: ${headers['sec-fetch-site']} GET /api/clipboard: 403`),
+      `HTTP ${x.status}`,
+    );
+  }
+  const r = await get('/api/clipboard', { headers: { cookie } });
+  let body = {};
+  try {
+    body = JSON.parse(r.body);
+  } catch {}
+  const what =
+    'text' in body ? `text, ${body.bytes} bytes${body.truncated ? ', truncated' : ''}` : body.empty ? 'empty' : `error: ${body.error}`;
+  check(
+    (r.status === 200 || r.status === 503) && r.headers['cache-control'] === 'no-store',
+    T('with the session: GET /api/clipboard answers (no-store)'),
+    `HTTP ${r.status}, ${what}`,
+  );
+}
+
+/**
+ * POST /api/archive: 401 without a session, 403 cross-site (with or without one), 415 for a non-JSON body, 400 for a
+ * bad one, 404 for an id that doesn't exist. Never sends a real id, so nothing is ever archived.
+ */
+async function archiveChecks(get, T, cookie) {
+  const body = JSON.stringify({ kind: 'space', id: 'hm-security-probe', archived: true });
+  const json = { 'content-type': 'application/json' };
+  if (!cookie) {
+    const r = await get('/api/archive', { method: 'POST', headers: json, body });
+    check(r.status === 401, T('POST /api/archive without a session: 401'), `HTTP ${r.status}`);
+    for (const headers of [
+      { ...json, origin: 'http://evil.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+      { 'content-type': 'text/plain', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' },
+    ]) {
+      const x = await get('/api/archive', { method: 'POST', headers, body });
+      check(x.status === 403, T(`cross-site POST /api/archive (${headers['sec-fetch-mode']}): 403`), `HTTP ${x.status}`);
+    }
+    return;
+  }
+  for (const headers of [
+    { cookie, ...json, origin: 'http://evil.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+    { cookie, 'content-type': 'text/plain', 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'no-cors' },
+  ]) {
+    const x = await get('/api/archive', { method: 'POST', headers, body });
+    check(x.status === 403, T(`with the session: ${headers['sec-fetch-site']} POST /api/archive: 403`), `HTTP ${x.status}`);
+  }
+  const plain = await get('/api/archive', { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body });
+  check(plain.status === 415, T('with the session: non-JSON POST /api/archive: 415'), `HTTP ${plain.status}`);
+  const bad = await get('/api/archive', { method: 'POST', headers: { cookie, ...json }, body: '{"kind":"tab","id":"x","archived":1}' });
+  check(bad.status === 400, T('with the session: malformed POST /api/archive: 400'), `HTTP ${bad.status}`);
+  const gone = await get('/api/archive', { method: 'POST', headers: { cookie, ...json }, body });
+  check(
+    gone.status === 404 && gone.headers['cache-control'] === 'no-store',
+    T('with the session: POST /api/archive for an id that does not exist: 404 (no-store)'),
+    `HTTP ${gone.status}`,
+  );
+}
+
+async function signInOnce(get) {
+  const ok = await get('/api/session', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'user-agent': 'check-security script' },
+    body: JSON.stringify({ token }),
+  });
+  return ((ok.headers['set-cookie'] ?? []).find((c) => c.startsWith('hm_session=')) ?? '').split(';')[0] || null;
+}
+
 async function probe(base) {
   const u = new URL(base);
   const loop = isLoopback(u.hostname);
@@ -282,6 +544,17 @@ async function probe(base) {
     all.push([p, r]);
     return r;
   };
+  if (only === 'clipboard' || only === 'archive') {
+    const checks = only === 'clipboard' ? clipboardChecks : archiveChecks;
+    await checks(get, T, null);
+    const cookie = token ? await signInOnce(get) : null;
+    if (cookie) {
+      await checks(get, T, cookie);
+      check((await get('/api/session', { method: 'DELETE', headers: { cookie } })).status === 200, T('signed out again'));
+    }
+    for (const [p, r] of all) headersOk(r, T(`${r.status} ${p}`));
+    return;
+  }
 
   // --- reachable, app shell public ---
   const index = await get('/');
@@ -351,6 +624,13 @@ async function probe(base) {
     ['/api/fs/list?path=%2F', {}],
     ['/api/fs/download?path=%2Fetc%2Fhostname', {}],
     ['/api/fs/view?path=%2Fetc%2Fhostname', {}],
+    ['/api/fs/zip/plan?path=~', {}],
+    ['/api/fs/zip?path=~', {}],
+    [uploadUrl(uploadDir, 'unauth.txt'), { method: 'POST', headers: octet, body: 'x' }],
+    // Screen lock: text/plain, so even a broken guard could never reach the laptop's real screen (the route wants JSON).
+    ['/api/screen/lock', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' }],
+    ['/api/screen/unlock', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' }],
+    ['/api/clipboard', {}],
     ['/api/nope', {}],
   ]) {
     const r = await get(p, o);
@@ -395,9 +675,23 @@ async function probe(base) {
     (await get('/api/world', { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' } })).status === 403,
     T('cross-site API request: 403'),
   );
-  for (const p of ['/api/fs/list?path=~', '/api/fs/download?path=%2Fetc%2Fhostname', '/api/fs/view?path=%2Fetc%2Fhostname']) {
+  for (const p of [
+    '/api/fs/list?path=~',
+    '/api/fs/download?path=%2Fetc%2Fhostname',
+    '/api/fs/view?path=%2Fetc%2Fhostname',
+    '/api/fs/zip/plan?path=~',
+    '/api/fs/zip?path=~',
+  ]) {
     const r = await get(p, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
     check(r.status === 403, T(`cross-site ${p.split('?')[0]}: 403`), `HTTP ${r.status}`);
+  }
+  {
+    const r = await get(uploadUrl(uploadDir, 'cross.txt'), {
+      method: 'POST',
+      headers: { ...octet, origin: 'http://evil.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+      body: 'x',
+    });
+    check(r.status === 403, T('cross-site POST /api/fs/upload: 403'), `HTTP ${r.status}`);
   }
   for (let i = 0; i < 3; i++) {
     const r = await get('/api/session', {
@@ -413,6 +707,16 @@ async function probe(base) {
     });
     check(r.status === 403, T(`cross-site form POST to /api/session: 403 (${i + 1})`), `HTTP ${r.status}`);
   }
+  for (const a of ['lock', 'unlock']) {
+    const r = await get(`/api/screen/${a}`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', origin: 'http://evil.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' },
+      body: '{}',
+    });
+    check(r.status === 403, T(`cross-site POST /api/screen/${a}: 403`), `HTTP ${r.status}`);
+  }
+  await clipboardChecks(get, T, null);
+  await archiveChecks(get, T, null);
   check((await wsTry(base, '/ws', { origin: 'http://evil.example' })).status === 403, T('cross-site WebSocket: 403'));
   const pre = await get('/api/world', {
     method: 'OPTIONS',
@@ -473,7 +777,17 @@ async function probe(base) {
       const full = await get('/api/health', { headers: { cookie } });
       check(full.body.includes('"core"'), T('with the session: full health'));
       check((await wsTry(base, '/ws', { cookie })).status === 101, T('with the session: WebSocket 101'));
+      // Never JSON here: the route refuses anything else (415) before it could touch the real screen.
+      for (const a of ['lock', 'unlock']) {
+        const headers = { cookie, 'content-type': 'text/plain', origin: 'http://evil.example', 'sec-fetch-site': 'cross-site' };
+        const r = await get(`/api/screen/${a}`, { method: 'POST', headers, body: '{}' });
+        check(r.status === 403, T(`with the session: cross-site POST /api/screen/${a}: 403`), `HTTP ${r.status}`);
+        const plain = await get(`/api/screen/${a}`, { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body: '{}' });
+        check([415, 404].includes(plain.status), T(`with the session: non-JSON POST /api/screen/${a}: refused`), `HTTP ${plain.status}`);
+      }
       await fileChecks(get, cookie, T);
+      await clipboardChecks(get, T, cookie);
+      await archiveChecks(get, T, cookie);
       const out = await get('/api/session', { method: 'DELETE', headers: { cookie } });
       check(out.status === 200, T('signed out again'));
       check((await get('/api/world', { headers: { cookie } })).status === 401, T('the signed-out session no longer works'));
@@ -565,6 +879,7 @@ for (const r of refused) {
   check(v === 'refused', `${r.host}:${r.port}${r.name ? ` (${r.name})` : ''} refuses connections`, v);
 }
 
+if (only && !['clipboard', 'archive'].includes(only)) check(false, `--only ${only}: unknown (clipboard, archive)`);
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${failed.length === 0 ? 'ALL PASS' : 'FAILED'}: ${results.length - failed.length}/${results.length} checks passed`);
 if (failed.length) for (const f of failed) console.log(`  failed: ${scrub(f.what)}`);

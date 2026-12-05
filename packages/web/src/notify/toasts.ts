@@ -62,7 +62,7 @@ export class ToastSink implements ClientNotifier {
     if (ctx.looking && ctx.visible) return;
     this.toasts.show(
       { id: alert.id, title: alert.title, body: alert.body, level: alert.level, terminalId: alert.terminalId },
-      alert.kind === 'blocked' ? 10000 : 6000,
+      alert.kind !== 'done' ? 10000 : 6000,
     );
   }
 }

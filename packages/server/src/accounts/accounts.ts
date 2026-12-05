@@ -1,6 +1,6 @@
 import type { AgentAccount } from '@herdr-mobile/protocol';
 import { type Logger, silentLogger } from '../log.js';
-import { accountsOf, backgroundOf, ConfigCache, findClaudeProcesses, type ScanOptions } from './scan.js';
+import { accountsOf, backgroundOf, type ClaudeProcess, ConfigCache, findClaudeProcesses, type ScanOptions } from './scan.js';
 
 export interface ClaudeAccountsOptions extends ScanOptions {
   /** Called when some terminal's account changed (the world store rebuilds). */
@@ -22,6 +22,8 @@ export interface ClaudeAccountsOptions extends ScanOptions {
 export class ClaudeAccounts {
   private accounts = new Map<string, AgentAccount>();
   private background = new Set<string>();
+  /** terminal -> the .claude.json its `claude` reads (which login it is, even when logged out). */
+  private configs = new Map<string, string>();
   private readonly cache = new ConfigCache();
   private readonly log: Logger;
   private timer: NodeJS.Timeout | null = null;
@@ -72,6 +74,11 @@ export class ClaudeAccounts {
     return this.accounts.get(address) ?? null;
   }
 
+  /** The .claude.json path its `claude` reads, as of the last scan (never sent anywhere). */
+  configOf(address: string): string | null {
+    return this.configs.get(address) ?? null;
+  }
+
   /** Its `claude` has a Bash tool command running (background work), as of the last scan. */
   busy(address: string): boolean {
     return this.background.has(address);
@@ -98,8 +105,9 @@ export class ClaudeAccounts {
         this.again = false;
         let next: Map<string, AgentAccount>;
         let bg: Set<string>;
+        let procs: ClaudeProcess[];
         try {
-          const procs = await findClaudeProcesses(this.opts);
+          procs = await findClaudeProcesses(this.opts);
           next = await accountsOf(procs, this.cache);
           bg = await backgroundOf(procs, this.opts.procRoot);
         } catch (err) {
@@ -108,6 +116,7 @@ export class ClaudeAccounts {
           continue;
         }
         if (this.stopped) return;
+        this.configs = new Map(procs.map((p) => [p.terminal, p.configFile]));
         const ended = [...this.background].filter((t) => !bg.has(t));
         const bgChanged = ended.length > 0 || bg.size !== this.background.size;
         if (!sameMap(this.accounts, next) || bgChanged) {

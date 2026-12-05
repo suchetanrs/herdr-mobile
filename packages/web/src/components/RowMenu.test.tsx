@@ -6,7 +6,7 @@ import { LONG_PRESS_MS } from '../lib/longpress';
 import { SpaceScreen } from '../screens/SpaceScreen';
 import { sampleWorld } from '../test/fixtures';
 import { renderWith } from '../test/render';
-import { UnreadMenu } from './UnreadMenu';
+import { RowMenu } from './RowMenu';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -26,7 +26,7 @@ function rig() {
   const r = renderWith(
     <>
       <SpaceScreen spaceId="spA" />
-      <UnreadMenu />
+      <RowMenu />
     </>,
     w,
   );
@@ -38,13 +38,14 @@ function rig() {
 }
 
 describe('Mark as unread', () => {
-  it('only idle agents with a finished turn take a long press', () => {
+  it('top-level rows take a long press (sub-agents follow their parent); Mark as unread only for idle finished agents', () => {
     const r = rig();
-    expect(r.row('t6')).toBeTruthy();
-    // t3 is done already, t1 working, t2 a shell.
-    expect(r.row('t3')).toBeNull();
-    expect(r.row('t1')).toBeNull();
-    expect(r.row('t2')).toBeNull();
+    for (const id of ['t6', 't3', 't1', 't2']) expect(r.row(id)).toBeTruthy();
+    expect(r.row('t9')).toBeNull();
+    // t3 is done already: Archive only.
+    fireEvent.contextMenu(r.row('t3') as HTMLElement, { clientX: 40, clientY: 40 });
+    expect(screen.queryByText('Mark as unread')).toBeNull();
+    expect(screen.getByText('Archive')).toBeTruthy();
   });
 
   it('holding a row opens the menu without opening the agent; the item sends unread', () => {

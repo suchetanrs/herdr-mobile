@@ -1211,3 +1211,79 @@ div.notice,
   color: var(--dim);
   font-size: var(--fs-xs);
 }
+
+/* Driving mode (conversation/DrivingBar.tsx): three big, high-contrast buttons readable at a glance. Listen is
+   green while a reply hasn't been heard. */
+:root {
+  --drive-green: var(--ansi2);
+  --drive-green-foreground: var(--accent-foreground);
+}
+.drive {
+  flex: none;
+  padding: 8px calc(10px + var(--safe-right)) 8px calc(10px + var(--safe-left));
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+.drive-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.drive-btn {
+  min-height: 68px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 14px;
+  border: 2px solid var(--input);
+  background: var(--raised);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  touch-action: manipulation;
+  transition:
+    background 160ms,
+    border-color 160ms,
+    color 160ms;
+}
+.drive-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.drive-send:not(:disabled) {
+  background: var(--solid);
+  border-color: var(--solid);
+  color: var(--solid-foreground);
+}
+.drive-btn:disabled {
+  color: var(--dim);
+  border-color: var(--border);
+  background: var(--canvas);
+}
+.drive-listen.ready {
+  background: var(--drive-green);
+  border-color: var(--drive-green);
+  color: var(--drive-green-foreground);
+}
+.drive-listen[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.drive-hint {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.drive-toggle.on {
+  color: var(--foreground);
+}
+.drive-toggle.on .icon {
+  color: var(--drive-green);
+}
+.agent-screen.landscape .drive-toggle-label {
+  display: none;
+}

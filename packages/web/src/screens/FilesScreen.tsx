@@ -2,6 +2,8 @@ import { FS_TEXT_MAX, type FsEntry, type FsFile, type FsListing, isTextKind, vie
 import { type FormEvent, type KeyboardEvent, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icon';
 import { BackButton, Screen } from '../components/Screen';
+import { UploadList, useUploads } from '../components/Uploads';
+import { ZipSheet } from '../components/ZipSheet';
 import { shallowEqual, useSelector } from '../hooks/app';
 import { useTapFocus } from '../hooks/gestures';
 import {
@@ -37,29 +39,48 @@ function Row({
   dir,
   e,
   now,
+  fresh,
   onOpen,
   onView,
+  onZip,
 }: {
   dir: string;
   e: FsEntry;
   now: number;
+  /** Just uploaded: highlighted for a moment. */
+  fresh: boolean;
   onOpen: (path: string) => void;
   onView: (path: string) => void;
+  onZip: (path: string, name: string) => void;
 }) {
   const full = joinPath(dir, e.name);
   const when = modified(e.mtime, now);
   // Git ignores it: dimmed (as in the desktop's Files panel), otherwise the same row.
-  const cls = (base: string) => (e.ignored ? `${base} fs-ignored` : base);
+  const cls = (base: string) => `${base}${e.ignored ? ' fs-ignored' : ''}${fresh ? ' fs-fresh' : ''}`;
   if (e.kind === 'dir') {
+    // Tap the row to open it; the download button zips it (a link to a folder isn't followed, so it has none).
     return (
-      <button type="button" className={cls('fs-row')} onClick={() => onOpen(full)}>
-        <Icon name="folder" size={18} className="fs-icon fs-dir" />
-        <span className="fs-text">
-          <span className="fs-name">{e.name}</span>
-          <span className="fs-meta">{[e.link ? 'Link' : '', when].filter(Boolean).join(' · ')}</span>
-        </span>
-        <Icon name="chevron-right" size={16} className="chev" />
-      </button>
+      <div className={cls('fs-row fs-viewable')}>
+        <button type="button" className="fs-open" onClick={() => onOpen(full)} aria-label={`Open ${e.name}`}>
+          <Icon name="folder" size={18} className="fs-icon fs-dir" />
+          <span className="fs-text">
+            <span className="fs-name">{e.name}</span>
+            <span className="fs-meta">{[e.link ? 'Link' : '', when].filter(Boolean).join(' · ')}</span>
+          </span>
+          <Icon name="chevron-right" size={16} className="chev" />
+        </button>
+        {!e.link && (
+          <button
+            type="button"
+            className="fs-dl"
+            onClick={() => onZip(full, e.name)}
+            aria-label={`Download ${e.name} as a zip`}
+            title="Download as zip"
+          >
+            <Icon name="download" size={17} />
+          </button>
+        )}
+      </div>
     );
   }
   const viewable = e.kind === 'file' ? viewerFor(e.name, e.size) : null;
@@ -106,11 +127,12 @@ function Row({
 }
 
 /**
- * The computer's files, read only: a path bar (type or paste a folder to open it, or a file to download it),
+ * The computer's files: a path bar (type or paste a folder to open it, or a file to download it),
  * the path as tappable parts, then the folder: folders first, tap one to open it, tap a file to download it
  * (or, for videos, audio, images, PDFs and Markdown, to open it in the viewer).
  * Starts in the last folder shown on this device, else the home folder; opened from a space (`space`), in
  * that space's folder instead (and the device's last folder is left alone). Entries git ignores are dimmed.
+ * Upload (top right of the tools row) sends picked files into the folder shown, one after another.
  */
 export function FilesScreen({
   embedded = false,
@@ -136,6 +158,11 @@ export function FilesScreen({
   const [hidden, setHidden] = useState(() => load<boolean>(SHOW_HIDDEN, false));
   const [typed, setTyped] = useState('');
   const [fetched, setFetched] = useState<FsFile | null>(null);
+  const [zip, setZip] = useState<{ path: string; name: string } | null>(null);
+  const [zipped, setZipped] = useState<string | null>(null);
+  // Full paths of files just uploaded (highlighted after the refresh).
+  const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
+  const picker = useRef<HTMLInputElement | null>(null);
   const seq = useRef(0);
   // Bumped on every edit of the path bar: a folder that finishes loading doesn't overwrite what was typed meanwhile.
   const edits = useRef(0);
@@ -168,6 +195,7 @@ export function FilesScreen({
       if (r.kind === 'dir') {
         setListing(r);
         setFetched(null);
+        setZipped(null);
         if (opts.fromBar || edits.current === editsAtStart) setTyped(tildePath(r.path, r.home));
         if (!spaceRef.current) save(LAST_DIR, r.path);
         if (opts.fromBar) input.current?.blur();
@@ -220,6 +248,28 @@ export function FilesScreen({
 
   const go = (target: string) => void open(target, { hidden });
   const where = listing?.path ?? null;
+  const whereRef = useRef(where);
+  whereRef.current = where;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+
+  // A batch landed: show it (refresh the folder if it is still the one shown) and highlight the new files.
+  const uploads = useUploads((dir, names) => {
+    setFresh(new Set(names.map((n) => joinPath(dir, n))));
+    if (whereRef.current === dir) void openRef.current(dir, { hidden: hiddenRef.current || names.some((n) => n.startsWith('.')) });
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once the refreshed listing shows the new rows
+  useEffect(() => {
+    if (fresh.size === 0) return;
+    document.querySelector('.fs-fresh')?.scrollIntoView?.({ block: 'nearest' });
+    const t = setTimeout(() => setFresh(new Set()), 6000);
+    return () => clearTimeout(t);
+  }, [fresh, listing]);
+  const onPicked = () => {
+    const el = picker.current;
+    if (el?.files?.length && where) uploads.add(where, el.files);
+    if (el) el.value = '';
+  };
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
@@ -340,9 +390,42 @@ export function FilesScreen({
             <Icon name={hidden ? 'eye' : 'eye-off'} size={15} />
             <span>Hidden</span>
           </button>
+          <button
+            type="button"
+            className="icon-btn fs-upload"
+            aria-label="Upload files to this folder"
+            title="Upload files to this folder"
+            disabled={!listing}
+            onClick={() => picker.current?.click()}
+          >
+            <Icon name="upload" size={18} />
+          </button>
+          {/* No accept filter: iOS offers Photo Library / Take Photo / Choose Files, Android its photo and file pickers. */}
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            onChange={onPicked}
+            aria-hidden="true"
+            tabIndex={-1}
+            data-testid="fs-upload-input"
+          />
         </div>
       </div>
       <div className={`scroll fs-list${loading ? ' loading' : ''}`}>
+        {zipped && (
+          <div className="fs-notice" role="status">
+            <Icon name="download" size={16} />
+            <span className="fs-notice-text">
+              Zipping <b>{zipped}</b>: the download starts in a moment
+            </span>
+            <button type="button" className="icon-btn sm" aria-label="Dismiss" onClick={() => setZipped(null)}>
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        )}
+        <UploadList uploads={uploads} />
         {fetched && (
           <div className="fs-notice" role="status">
             <Icon name={fetched.downloadable ? 'download' : 'ban'} size={16} />
@@ -405,7 +488,16 @@ export function FilesScreen({
           <>
             <div className="list-card fs-entries">
               {shown.map((e) => (
-                <Row key={e.name} dir={listing.path} e={e} now={now} onOpen={go} onView={(p) => openViewer(p, space)} />
+                <Row
+                  key={e.name}
+                  dir={listing.path}
+                  e={e}
+                  now={now}
+                  fresh={fresh.has(joinPath(listing.path, e.name))}
+                  onOpen={go}
+                  onView={(p) => openViewer(p, space)}
+                  onZip={(p, n) => setZip({ path: p, name: n })}
+                />
               ))}
             </div>
             {left > 0 && (
@@ -422,6 +514,17 @@ export function FilesScreen({
           </>
         )}
       </div>
+      {zip && (
+        <ZipSheet
+          path={zip.path}
+          name={zip.name}
+          onClose={() => setZip(null)}
+          onStarted={() => {
+            setZipped(zip.name);
+            setZip(null);
+          }}
+        />
+      )}
     </div>
   );
   const viewer = view ? (

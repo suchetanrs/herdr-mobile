@@ -6,6 +6,8 @@ const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.s
 export function diffWorld(prev: World, next: World): PatchOp[] {
   const ops: PatchOp[] = [];
   if (!same(prev.core, next.core)) ops.push({ op: 'core', value: next.core });
+  if (!same(prev.screen ?? null, next.screen ?? null)) ops.push({ op: 'screen', value: next.screen ?? null });
+  if (!same(prev.battery ?? null, next.battery ?? null)) ops.push({ op: 'battery', value: next.battery ?? null });
   for (const [id, v] of Object.entries(next.terminals)) if (!same(prev.terminals[id], v)) ops.push({ op: 'terminal', value: v });
   for (const [id, v] of Object.entries(next.tabs)) if (!same(prev.tabs[id], v)) ops.push({ op: 'tab', value: v });
   for (const [id, v] of Object.entries(next.spaces)) if (!same(prev.spaces[id], v)) ops.push({ op: 'space', value: v });

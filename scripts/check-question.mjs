@@ -4,7 +4,8 @@
 //   Q1 (single, long question)  Conversation: full question + descriptions, white = first; Terminal: no answer card,
 //                               quick-key arrows to "Type something", typed through the composer, lands in the field
 //                               (not submitted), quick-key Enter picks it.
-//   Q2 (multi-select)           Conversation: tick two, "Type something" with a custom answer, Next.
+//   Q2 (multi-select)           Conversation: tick two, "Type something" with a custom answer half typed, minimize
+//                               (bar; conversation scrolls to its top), expand (answer + ticks kept), send, Next.
 //   Q3 (single)                 Conversation: pick the 2nd; step back to it: white = the checked one; then Submit.
 // and reads Claude's transcript (tool_result) for the answers. Kills and removes the terminal after each device.
 // usage: npm run build (or a web build in CHECK_WEB_DIR) && node scripts/check-question.mjs [iphone|android|desktop ...]
@@ -204,6 +205,32 @@ async function device(name) {
     check(/\[✔\] Barcode scan/.test(block(addr)) && /\[✔\] CSV export/.test(block(addr)), 'ticked in Claude');
     await tapOn(btn('Type something'));
     await card.getByLabel('Your answer').fill('QR codes 2');
+    // Minimize to read the conversation, then expand: the half-typed answer and the ticks are still there.
+    await tapOn(card.getByRole('button', { name: 'Minimize the question' }));
+    const minBar = page.locator('.agent-input .approve-min');
+    check(
+      (await minBar.textContent())?.startsWith('Claude is asking: Which features') && (await card.count()) === 0,
+      'minimized: slim bar instead of the card',
+      JSON.stringify(await minBar.textContent()),
+    );
+    const scroller = page.locator('.conv-scroll');
+    await scroller.evaluate((el) => el.scrollTo(0, 0));
+    await sleep(400);
+    const start = await page.locator('.conv-start, .conv-older').first().boundingBox();
+    const sbox = await scroller.boundingBox();
+    const bbox = await minBar.boundingBox();
+    check(
+      (await scroller.evaluate((el) => el.scrollTop)) === 0 && start && sbox && start.y >= sbox.y - 1 && sbox.y + sbox.height <= bbox.y + 1,
+      'conversation scrolled to its top, above the bar',
+    );
+    await shot('conv-minimized');
+    await tapOn(minBar);
+    check((await card.getByLabel('Your answer').inputValue()) === 'QR codes 2', 'expanded: typed answer kept');
+    check(
+      (await btn('Barcode scan').getAttribute('aria-pressed')) === 'true' &&
+        (await btn('CSV export').getAttribute('aria-pressed')) === 'true',
+      'expanded: ticks kept',
+    );
     await tapOn(card.getByRole('button', { name: 'Send answer' }));
     check(Boolean(await until(() => /\[✔\] QR codes 2/.test(block(addr)), 5000)), 'custom answer typed + ticked in Claude');
     await until(async () => (await btn('QR codes 2').count()) > 0, 5000);
@@ -213,6 +240,7 @@ async function device(name) {
 
     // Q3: pick the 2nd, step back: the checked one is white though the cursor is on the first.
     await card.locator('.approve-q', { hasText: 'What should the service be called' }).waitFor();
+    check((await page.locator('.agent-input .approve-min').count()) === 0, 'Q3 shows expanded');
     await tapOn(btn('inventory-api'));
     await card.locator('.approve-q', { hasText: 'Ready to submit' }).waitFor({ timeout: 8000 });
     await tapOn(card.locator('.approve-tab', { hasText: 'Name' }));

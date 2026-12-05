@@ -3,12 +3,14 @@ import { shallowEqual, useSelector } from '../hooks/app';
 import { navigate } from '../lib/router';
 import { ReconnectBanner } from './Chrome';
 import { Icon } from './Icon';
+import { UnlockedBanner } from './ScreenLock';
 
-/** A full-height screen: top bar, the reconnect banner, then its scrolling body. */
+/** A full-height screen: top bar, the laptop-unlocked and reconnect banners, then its scrolling body. */
 export function Screen({ bar, children, className }: { bar: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={`screen${className ? ` ${className}` : ''}`}>
       {bar}
+      <UnlockedBanner />
       <ReconnectBanner />
       {children}
     </section>
@@ -51,7 +53,7 @@ export function SettingsButton() {
 /** The bell: opens the alerts inbox; a dot with the unread count. */
 export function AlertsButton() {
   const { unread, urgent } = useSelector(
-    (s) => ({ unread: s.alerts.filter((a) => !a.read).length, urgent: s.alerts.some((a) => !a.read && a.kind === 'blocked') }),
+    (s) => ({ unread: s.alerts.filter((a) => !a.read).length, urgent: s.alerts.some((a) => !a.read && a.kind !== 'done') }),
     shallowEqual,
   );
   return (

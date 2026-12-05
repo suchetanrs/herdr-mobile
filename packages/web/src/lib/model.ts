@@ -1,4 +1,4 @@
-import type { AgentStatus, SpaceView, TabView, TerminalView, World } from '@herdr-mobile/protocol';
+import { type AgentStatus, isArchived, type SpaceView, type TabView, type TerminalView, type World } from '@herdr-mobile/protocol';
 import { clean } from './format';
 import { type Program, programOf } from './programs';
 
@@ -219,7 +219,7 @@ export interface MachineGroup {
 
 /** All spaces (plus the unplaced one), per machine when there's more than this one, in inbox sections. */
 export function inbox(world: World): MachineGroup[] {
-  const all = world.spaceOrder.map((id) => world.spaces[id]).filter((s): s is SpaceView => Boolean(s));
+  const all = world.spaceOrder.map((id) => world.spaces[id]).filter((s): s is SpaceView => Boolean(s) && !s?.archived);
   const extra = unplacedSpace(world);
   if (extra) all.push(extra);
   const machines = [...new Set(all.map((s) => s.machine))].sort((a, b) =>
@@ -256,11 +256,32 @@ export function spaceIdOf(t: TerminalView): string {
   return t.spaceId ?? UNPLACED;
 }
 
-/** Pinned agents (Herdr's "Pinned" group, labels.md `herdr.pinned`), in space order. */
+/** Pinned agents (Herdr's "Pinned" group, labels.md `herdr.pinned`), in space order; archived ones go with the archived. */
 export function pinnedAgents(world: World): TerminalView[] {
   return [...world.spaceOrder, UNPLACED]
     .flatMap((id) => spaceTerminals(world, id))
-    .filter((t) => t.pinned && !t.parent && shownStatus(t) !== null);
+    .filter((t) => t.pinned && !t.parent && shownStatus(t) !== null && !isArchived(world, t));
+}
+
+/** Archived spaces (Archive / Restore, visual only), in space order. */
+export function archivedSpaces(world: World): SpaceView[] {
+  return world.spaceOrder.map((id) => world.spaces[id]).filter((s): s is SpaceView => Boolean(s?.archived));
+}
+
+/** A space's tab groups split in two: the rest, and its archived terminals (with their sub-agents) for the "Archived" section. */
+export function splitArchived(groups: TabGroup[]): { groups: TabGroup[]; archived: TreeRow[] } {
+  const archived: TreeRow[] = [];
+  const out: TabGroup[] = [];
+  for (const g of groups) {
+    const rows: TreeRow[] = [];
+    let away = false;
+    for (const r of g.rows) {
+      if (r.depth === 0) away = r.t.archived === true;
+      (away ? archived : rows).push(r);
+    }
+    if (rows.length) out.push(rows.length === g.rows.length ? g : { ...g, rows });
+  }
+  return { groups: out, archived };
 }
 
 /** An agent's live sub-agents: how many, and the most urgent of their states (Herdr's folded count). */

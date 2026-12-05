@@ -53,15 +53,66 @@ export interface FsFile {
 
 export type FsLookup = FsListing | FsFile;
 
+/**
+ * What zipping a folder would send (`GET /api/fs/zip/plan?path=&skipIgnored=1`); `GET /api/fs/zip` with the
+ * same query sends it. Added in task 45.
+ */
+export interface FsZipPlan {
+  kind: 'zip-plan';
+  /** The folder's real path. */
+  path: string;
+  /** Its name (the zip is `<name>.zip`). */
+  name: string;
+  /** Regular files that would go in. */
+  files: number;
+  /** Their total size in bytes (uncompressed). */
+  bytes: number;
+  /** Counting stopped early (too many entries, or it took too long): `files` and `bytes` are at least this (the zip still takes everything). */
+  truncated: boolean;
+  /** Left out and listed in `_skipped.txt` (symbolic links, sockets/pipes/devices, unreadable folders). */
+  skipped: number;
+  /** The folder is in a git work tree (so leaving out what git ignores means something). */
+  inRepo: boolean;
+  /** Whether what git ignores (and `.git`) was left out of this count. */
+  skipIgnored: boolean;
+}
+
+/**
+ * A file saved by `POST /api/fs/upload?dir=&name=` (the raw file as the body). Never overwrites: `name` may be
+ * "photo (1).jpg" when "photo.jpg" was there already. Added in task 47.
+ */
+export interface FsUploaded {
+  kind: 'uploaded';
+  /** The name it was saved under (cleaned up, maybe numbered). */
+  name: string;
+  /** Its full path. */
+  path: string;
+  /** Bytes written. */
+  bytes: number;
+}
+
 export interface FsError {
   error: string;
-  code: 'bad-path' | 'not-found' | 'denied' | 'private' | 'not-regular' | 'busy' | 'not-viewable' | 'too-big';
+  code:
+    | 'bad-path'
+    | 'not-found'
+    | 'denied'
+    | 'private'
+    | 'not-regular'
+    | 'busy'
+    | 'not-viewable'
+    | 'too-big'
+    | 'not-dir'
+    | 'bad-name'
+    | 'no-space';
 }
 
 /** Entries per page of a listing. */
 export const FS_PAGE = 500;
 /** Entries read from one folder at most. */
 export const FS_SCAN_MAX = 20_000;
+/** Above this total the zip sheet warns that the download is large. */
+export const FS_ZIP_WARN_BYTES = 500 * 1024 * 1024;
 /** Longest path accepted. */
 export const FS_PATH_MAX = 4096;
 

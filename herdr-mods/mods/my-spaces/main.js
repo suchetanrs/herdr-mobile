@@ -1,11 +1,11 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
-// switch, right-click for its menu, drag to reorder.
+// switch, right-click for its menu, drag to reorder. Archived spaces fold into "Archived" at the bottom.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, home, appHome, readTextFile, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -45,8 +45,61 @@ export function tone(t, status) {
   return t[status] ?? t.unknown;
 }
 
+// Archive / Restore, shared with my-agents and the phone app through one file (archive.py; the bridge
+// watches it). Visual only: an archived space keeps running and its agents still alert.
+// "herdr-mobile.archived" mirrors the file for both mods, so a change from a menu shows at once.
+const ARCHIVE_KEY = "herdr-mobile.archived";
+const archiveScript = () => `${appHome()}/mods/my-spaces/archive.py`;
+const archivedSpaces = () => new Set(shared(ARCHIVE_KEY)?.spaces ?? []);
+function publishArchive(text) {
+  let d = null;
+  try { d = JSON.parse(text ?? "null"); } catch { return; }
+  const ids = (v) => (d?.version === 1 && Array.isArray(v) ? v.filter((x) => typeof x === "string").sort() : []);
+  const next = { spaces: ids(d?.spaces), agents: ids(d?.agents) };
+  if (JSON.stringify(next) !== JSON.stringify(shared(ARCHIVE_KEY) ?? null)) setShared(ARCHIVE_KEY, next);
+}
+
+// The line: one solid line splitting the unarchived spaces in two (drag spaces across it), the same
+// split in my-agents. "herdr-mobile.line" = { below: the space it sits under, n: spaces above it then };
+// n places it while that space is gone or archived. Hidden at the very top or bottom.
+const LINE_KEY = "herdr-mobile.line";
+function lineOrder(arch) {
+  const sp = spaces().filter((s) => !arch.has(s.id));
+  return [...sp.filter((s) => !s.machine), ...sp.filter((s) => s.machine).sort((a, b) => (a.machine < b.machine ? -1 : a.machine > b.machine ? 1 : 0))].map((s) => s.id);
+}
+function lineAbove(order) {
+  const line = shared(LINE_KEY);
+  const i = line?.below ? order.indexOf(line.below) : -1;
+  const k = i >= 0 ? i + 1 : (line?.n ?? 0) - 1;
+  return k > 0 && k < order.length ? new Set(order.slice(0, k)) : null;
+}
+
+// Where a space is now (its first terminal's folder), and its checkout: "main", "linked" (a worktree) or null.
+async function checkout(folder, on) {
+  const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
+  const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
+  if (top.code !== 0 || common.code !== 0) return null;
+  return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
+}
+
+// The space menu: Herdr's own items (the menu mod's "space" menu), plus the line and Archive / Restore before Close.
+function spaceItems(id, git, archived) {
+  const order = lineOrder(archivedSpaces());
+  const at = order.indexOf(id);
+  return [
+    ["Rename", "space.rename", { id }, "square-pen"],
+    ...(git ? [["New worktree", "worktree", { space: id, action: "new" }, "git-branch"], ["Open worktree", "worktree", { space: id, action: "open" }, "git-branch"]] : []),
+    ...(git === "linked" ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]] : []),
+    ...(at >= 0 && at < order.length - 1 && shared(LINE_KEY)?.below !== id ? [["Line below this", "line", { id, n: at + 1 }, "minus"]] : []),
+    ...(shared(LINE_KEY) ? [["Remove line", "unline", {}, "x"]] : []),
+    archived ? ["Restore space", "restore", { id }, "archive"] : ["Archive space", "archive", { id }, "archive"],
+    ["Close", "space.close", { id }, "x"],
+  ];
+}
+
 export default class Spaces extends View {
   init(_props, cx) {
+    if (props()?.spaceMenu) return this.initMenu(cx);
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -70,6 +123,97 @@ export default class Spaces extends View {
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
+    this.archivedOpen = localStorage.getItem("archived.open") === "1";
+    cx.spawn(async (cx) => {
+      const r = await exec("python3", ["-I", archiveScript(), "path"]).catch(() => null);
+      this.archiveFile = r?.code === 0 && r.stdout.trim() ? r.stdout.trim() : `${home()}/.local/state/herdr-mobile/archived.json`;
+      this.refreshArchive(cx);
+    });
+    cx.timer.every(2000, (cx) => this.refreshArchive(cx));
+  }
+
+  refreshArchive(cx) {
+    if (!this.archiveFile) return;
+    cx.spawn(async () => {
+      const text = await readTextFile(this.archiveFile).catch(() => undefined);
+      if (text === undefined || text === this.archiveText) return;
+      this.archiveText = text;
+      publishArchive(text ?? "");
+    });
+  }
+
+  // The popup copy (right-click on a space): ↑/↓ move, Enter runs, Esc closes, like Herdr's menu.
+  initMenu(cx) {
+    this.at = 0;
+    this.git = null;
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    const space = spaces().find((s) => s.id === props().spaceMenu);
+    const folder = space && place(space, panes());
+    if (folder) cx.spawn(async (cx) => {
+      this.git = await checkout(folder, space.machine).catch(() => null);
+      cx.notify();
+    });
+  }
+
+  menuItems() {
+    const id = props().spaceMenu;
+    return spaceItems(id, this.git, archivedSpaces().has(id));
+  }
+
+  choose(i, cx) {
+    const it = this.menuItems()[i];
+    if (!it) return;
+    const [, command, args] = it;
+    if (command === "archive" || command === "restore") {
+      // Close once the write is done: closing a copy cancels its pending tasks.
+      cx.spawn(async () => {
+        const r = await exec("python3", ["-I", archiveScript(), "set", "space", args.id, command === "archive" ? "on" : "off"]).catch(() => null);
+        if (r?.code === 0) publishArchive(r.stdout);
+        closeOverlay(props().overlay);
+      });
+      return;
+    }
+    closeOverlay(props().overlay);
+    if (command === "line") setShared(LINE_KEY, { below: args.id, n: args.n });
+    else if (command === "unline") setShared(LINE_KEY, null);
+    else if (command === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(args.action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: args });
+    else run(command, args);
+  }
+
+  spaceMenu(t) {
+    const list = this.menuItems();
+    return v_flex()
+      .id("space-menu")
+      .track_focus(this.handle)
+      .w_full()
+      .min_h(0)
+      .p(5)
+      .bg(t.popover)
+      .text_size(12.8)
+      .on_key_down((e, cx) => {
+        if (e.key === "down") this.at = (this.at + 1) % list.length;
+        else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
+        else if (e.key === "enter") this.choose(this.at, cx);
+        else if (e.key === "escape") closeOverlay(props().overlay);
+        else return;
+        cx.notify();
+      })
+      .children(list.map((it, i) => v_flex()
+        .when(it[1] === "space.close" || it[1] === "archive" || it[1] === "restore" || (it[1] === "line" || it[1] === "unline") && list[i - 1]?.[1] !== "line", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        .child(h_flex()
+          .id(`mi-${i}`)
+          .h(31)
+          .px(8)
+          .gap(9)
+          .rounded(7)
+          .items_center()
+          .text_color(t.foreground)
+          .when(i === this.at, (el) => el.bg(t.selected))
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.choose(i, cx))
+          .child(svg(`mods/workspace-chrome/${it[3]}.svg`).size(14).flex_none().text_color(t.muted))
+          .child(div().flex_1().child(it[0])))));
   }
 
   checkNew(cx) {
@@ -247,7 +391,7 @@ export default class Spaces extends View {
 
   menu(w) {
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "my-spaces", kind: "popup", width: 200, height: 300, props: { spaceMenu: w.id } });
   }
 
   orderingDue(now) {
@@ -297,8 +441,17 @@ export default class Spaces extends View {
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
-    const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
+    const arch = archivedSpaces();
+    const ordered = this.ordered();
+    const rows = ordered.filter((r) => !arch.has(r.w.id));
+    this.archivedRows = ordered.filter((r) => arch.has(r.w.id)).map((r) => ({ ...r, tree: null, archived: true }));
+    const order = lineOrder(arch);
+    const line = shared(LINE_KEY);
+    const at = line?.below ? order.indexOf(line.below) : -1;
+    if (at >= 0 && line.n !== at + 1) setShared(LINE_KEY, { ...line, n: at + 1 });
+    const above = lineAbove(order);
+    const after = above && order[above.size - 1];
+    const draw = (r) => [collapsed ? this.compact(r, t) : this.row(r, t), ...(r.w.id === after ? [div().flex_none().h(1).my(5).bg("#ffffff")] : [])];
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
@@ -306,7 +459,7 @@ export default class Spaces extends View {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => div().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(8).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
+    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.flatMap(draw);
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -341,7 +494,7 @@ export default class Spaces extends View {
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .child(svg("mods/workspace-chrome/plus.svg").size(12)).when(!collapsed, el => el.child("New space there"));
       if (!collapsed && rebuilt) return [head];
-      return [head, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : empty])];
+      return [head, ...(folded ? [] : mine.length ? mine.flatMap(draw) : [loading(m) ? loadingRow(m) : empty])];
     });
   }
 
@@ -367,7 +520,28 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  // "Archived N" below every space, folded until clicked (remembered); its rows greyed.
+  archivedSection(t, collapsed) {
+    const rows = this.archivedRows ?? [];
+    if (!rows.length) return [];
+    const open = this.archivedOpen;
+    const head = h_flex().id("archived").h(26).mt(6).flex_none().px(collapsed ? 2 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
+      .when(collapsed, (el) => el.justify_center())
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(open ? "Hide archived spaces" : "Show archived spaces")
+      .on_click((_e, cx) => {
+        this.archivedOpen = !open;
+        localStorage.setItem("archived.open", this.archivedOpen ? "1" : "0");
+        cx.notify();
+      })
+      .child(svg("mods/workspace-chrome/archive.svg").size(13).flex_none())
+      .when(!collapsed, (el) => el.child(div().flex_1().truncate().child("Archived")))
+      .child(div().flex_none().child(String(rows.length)))
+      .when(!collapsed, (el) => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none()));
+    return [head, ...(open ? rows.map((r) => (collapsed ? this.compact(r, t) : this.row(r, t))) : [])];
+  }
+
+  row({ w, i, g, tree, archived }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -384,6 +558,7 @@ export default class Spaces extends View {
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
+      .when(Boolean(archived) && !(this.pressed === w.id && this.over !== w.id), (el) => el.opacity(0.6))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
           .when(fromIndex < i, line => line.bottom(0))
@@ -407,6 +582,13 @@ export default class Spaces extends View {
         this.pressed = null;
         this.over = null;
         if (from !== null && over === w.id && from !== w.id) {
+          // Dragging the space the line sits under: the line stays put, under the one above it.
+          const line = shared(LINE_KEY);
+          if (line?.below === from) {
+            const order = lineOrder(archivedSpaces());
+            const up = order[order.indexOf(from) - 1];
+            setShared(LINE_KEY, up ? { below: up, n: order.indexOf(from) } : null);
+          }
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });
@@ -419,14 +601,15 @@ export default class Spaces extends View {
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
+          .child(div().flex_shrink(0).max_w(150).truncate().text_color(archived ? t.dim : t.foreground).child(w.name))
           .child(div().flex_1()),
       );
   }
 
-  compact({ w, i }, t) {
+  compact({ w, i, archived }, t) {
     return h_flex()
       .id(`space-${w.id}`)
+      .when(Boolean(archived), (el) => el.opacity(0.6))
       .h(26)
       .flex_none()
       .justify_center()
@@ -440,6 +623,7 @@ export default class Spaces extends View {
 
   render() {
     const t = theme();
+    if (props()?.spaceMenu) return this.spaceMenu(t);
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
@@ -460,6 +644,6 @@ export default class Spaces extends View {
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-        .children(this.grouped(t, collapsed)));
+        .children([...this.grouped(t, collapsed), ...this.archivedSection(t, collapsed)]));
   }
 }

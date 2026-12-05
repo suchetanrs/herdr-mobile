@@ -542,6 +542,32 @@ test('the answer card shows only in the Conversation view, never over the termin
   await expect(page.locator('.approve')).toHaveCount(0);
 });
 
+test('the question card minimizes to a bar (the conversation gets the room) and expands to answer', async ({ page }) => {
+  // The stand-in agent has no transcript (Conversation shows no chat); the live check scrolls a real one.
+  await openAgent(page, state.ask, 'terminal');
+  await page.getByRole('tab', { name: 'Conversation' }).click();
+  const card = page.locator('.agent-input .approve');
+  await expect(card.locator('.approve-q')).toHaveText('Do you want to proceed?', { timeout: 15_000 });
+  const inputTop = async () => (await page.locator('.agent-input').boundingBox())?.y ?? 0;
+  const before = await inputTop();
+  const min = card.getByRole('button', { name: 'Minimize the question' });
+  const box = await min.boundingBox();
+  expect(box && box.width >= 44 && box.height >= 44).toBe(true);
+  await min.click();
+  const bar = page.locator('.agent-input .approve-min');
+  await expect(bar).toHaveText(/^Claude is asking: Do you want to proceed\?…$/);
+  await expect(card).toHaveCount(0);
+  // Slim, above the composer; the room above it grows.
+  const b = await bar.boundingBox();
+  const composer = await page.locator('.composer-input').boundingBox();
+  expect(b && composer && b.height <= 56 && b.y + b.height <= composer.y).toBe(true);
+  await expect.poll(inputTop).toBeGreaterThan(before + 60);
+  await bar.click();
+  await expect(card.locator('.approve-btn.primary')).toHaveText(/Yes$/);
+  await card.locator('.approve-btn', { hasText: 'Yes' }).first().click();
+  await expect.poll(() => (screenText(state.ask).match(/ANSWERED '1'/g) ?? []).length, { timeout: 8000 }).toBeGreaterThan(0);
+});
+
 test('new space: folders, completion and Herdr’s agents; a bad folder is refused inline (nothing is started)', async ({ page }, info) => {
   test.skip(!REPO.startsWith(`${os.homedir()}/`), 'the checkout is not in the home folder');
   const runsBefore = fs.existsSync(LOG_FILE) ? (fs.readFileSync(LOG_FILE, 'utf8').match(/new space started/g) ?? []).length : 0;

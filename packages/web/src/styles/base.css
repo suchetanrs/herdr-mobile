@@ -322,6 +322,79 @@ code {
 .topbar:has(.back-btn) {
   padding-left: calc(2px + var(--safe-left));
 }
+/* The laptop's screen lock (components/ScreenLock.tsx): a calm green padlock while locked; while unlocked a filled
+   red pill that pulses (static under reduced motion). "Unlocked" shows only where the bar has room. */
+.topbar:has(> .screen-lock:first-child) {
+  padding-left: calc(2px + var(--safe-left));
+}
+@media (max-width: 420px) {
+  .topbar:has(> .screen-lock:first-child) {
+    gap: 4px;
+  }
+}
+.screen-lock.is-locked {
+  color: var(--ansi2);
+}
+/* --blocked darkened a little so white text on it stays readable. */
+:root {
+  --unlocked-red: color-mix(in srgb, var(--blocked) 84%, #000);
+}
+.screen-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.screen-lock.is-unlocked {
+  width: auto;
+  min-width: var(--touch);
+  padding: 0 4px;
+  color: #fff;
+}
+.screen-lock.is-unlocked .screen-lock-pill {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 15px;
+  background: var(--unlocked-red);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  animation: unlocked-glow 1.6s ease-in-out infinite;
+}
+.screen-lock-text {
+  display: none;
+}
+@media (min-width: 480px) {
+  .topbar .screen-lock-text {
+    display: inline;
+  }
+  .topbar .screen-lock.is-unlocked .screen-lock-pill {
+    padding: 0 10px 0 8px;
+  }
+}
+@keyframes unlocked-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--blocked) 70%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 10px 4px color-mix(in srgb, var(--blocked) 55%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .screen-lock.is-unlocked .screen-lock-pill {
+    animation: none;
+    box-shadow: 0 0 6px 2px color-mix(in srgb, var(--blocked) 55%, transparent);
+  }
+}
+.screen-lock:disabled {
+  color: var(--muted);
+}
+.screen-lock.is-unlocked:disabled .screen-lock-pill {
+  opacity: 0.6;
+  animation: none;
+}
 .back-btn {
   margin-right: -4px;
   color: var(--foreground);
@@ -453,6 +526,45 @@ code {
     transform: translateY(-100%);
     opacity: 0;
   }
+}
+/* The Spaces bar is full (lock, mark, title, ms, 4 buttons): the title never shrinks, the ms label gives way first. */
+.topbar:has(> .screen-lock:first-child) .topbar-title {
+  flex: none;
+}
+.topbar:has(> .screen-lock:first-child) .conn {
+  min-width: 0;
+  overflow: hidden;
+}
+/* With the clipboard button there is no room for the ms on a ~390 px phone: the dot alone, never a cut-off number. */
+@media (max-width: 400px) {
+  .topbar:has(> .screen-lock:first-child) .conn-label {
+    display: none;
+  }
+}
+/* Laptop unlocked: a red bar under the top bar on every screen (above the reconnect banner). */
+.banner.unlocked-banner {
+  background: var(--unlocked-red);
+  color: #fff;
+  border-bottom-color: transparent;
+  font-weight: 600;
+}
+.unlocked-banner .icon,
+.unlocked-banner .banner-text {
+  color: #fff;
+}
+.unlocked-banner .banner-btn {
+  min-width: 76px;
+  background: rgb(255 255 255 / 22%);
+  color: #fff;
+  font-weight: 700;
+}
+.unlocked-banner .banner-btn:hover {
+  background: rgb(255 255 255 / 32%);
+}
+.unlock-warn {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
 }
 
 /* ---- toasts (Herdr's toast mod) ---- */

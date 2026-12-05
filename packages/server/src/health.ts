@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { CONVERSATION_PROTOCOL_VERSION, PROTOCOL_VERSION, type World } from '@herdr-mobile/protocol';
+import { CONVERSATION_PROTOCOL_VERSION, PROTOCOL_VERSION, SCREEN_PROTOCOL_VERSION, type World } from '@herdr-mobile/protocol';
 import type { CoreClient } from './core/client.js';
 
 /** The bridge's own version (packages/server/package.json; the same file from src/ and dist/). */
@@ -71,6 +71,7 @@ export class Health {
         version: this.version,
         protocol: PROTOCOL_VERSION,
         conversationProtocol: CONVERSATION_PROTOCOL_VERSION,
+        screenProtocol: SCREEN_PROTOCOL_VERSION,
         node: process.version,
         startedAt: new Date(this.startedAt).toISOString(),
         uptimeS: Math.round((now - this.startedAt) / 1000),

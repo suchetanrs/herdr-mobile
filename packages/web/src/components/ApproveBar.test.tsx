@@ -2,7 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { act, cleanup, fireEvent, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ServicesContext } from '../hooks/app';
 import { parsePrompt, type Step } from '../terminal/prompt';
 import { sampleWorld } from '../test/fixtures';
 import { renderWith } from '../test/render';
@@ -107,5 +109,59 @@ describe('ApproveBar with real Claude Code questions', () => {
     fireEvent.click(button('Type something'));
     expect(onOpen).toHaveBeenCalled();
     expect(onSteps).not.toHaveBeenCalled();
+  });
+});
+
+describe('ApproveBar minimize', () => {
+  const render = (name: string, scope = 't1') => {
+    const onSteps = vi.fn(async (_: Step[]) => {});
+    renderWith(<ApproveBar prompt={shot(name)} onSteps={onSteps} minimizeScope={scope} />, sampleWorld());
+    return { onSteps };
+  };
+  const minimize = () => fireEvent.click(screen.getByRole('button', { name: 'Minimize the question' }));
+  const expand = () => fireEvent.click(screen.getByRole('button', { name: 'Show the question' }));
+
+  it('collapses to a bar with the first line of the question, and expands back', () => {
+    render('ask-multi-q1');
+    minimize();
+    const bar = screen.getByRole('button', { name: 'Show the question' });
+    expect(bar.textContent).toMatch(/^Claude is asking: .+…$/);
+    expect(screen.queryByText('PostgreSQL')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'The agent needs you' })).toBeNull();
+    expand();
+    expect(button('PostgreSQL').className).toContain('primary');
+  });
+
+  it('keeps a half-typed answer and the ticks across minimize / expand', async () => {
+    const { onSteps } = render('ask-multi-q2-other-typed');
+    fireEvent.click(button('qr codes'));
+    fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'qr codes and more' } });
+    minimize();
+    expect(screen.queryByLabelText('Your answer')).toBeNull();
+    expand();
+    expect((screen.getByLabelText('Your answer') as HTMLInputElement).value).toBe('qr codes and more');
+    expect(button('Search').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Search').className).toContain('primary');
+    expect(onSteps).not.toHaveBeenCalled();
+  });
+
+  it('a new question shows expanded again', () => {
+    const onSteps = vi.fn(async (_: Step[]) => {});
+    const r = renderWith(<ApproveBar prompt={shot('ask-multi-q1')} onSteps={onSteps} minimizeScope="t1" />, sampleWorld());
+    const rerender = (ui: ReactElement) => r.rerender(<ServicesContext.Provider value={r.services}>{ui}</ServicesContext.Provider>);
+    minimize();
+    expect(screen.getByRole('button', { name: 'Show the question' })).toBeTruthy();
+    rerender(<ApproveBar prompt={shot('ask-multi-q2-other-typed')} onSteps={onSteps} minimizeScope="t1" />);
+    expect(screen.queryByRole('button', { name: 'Show the question' })).toBeNull();
+    expect(button('Barcode scan')).toBeTruthy();
+    // Another agent's same question isn't minimized either.
+    minimize();
+    rerender(<ApproveBar prompt={shot('ask-multi-q2-other-typed')} onSteps={onSteps} minimizeScope="t2" />);
+    expect(screen.queryByRole('button', { name: 'Show the question' })).toBeNull();
+  });
+
+  it('no minimize button inline or without a scope', () => {
+    bar('ask-multi-q1');
+    expect(screen.queryByRole('button', { name: 'Minimize the question' })).toBeNull();
   });
 });

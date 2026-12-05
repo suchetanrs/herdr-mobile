@@ -49,7 +49,7 @@ export class SoundSink implements ClientNotifier {
 
   async notify(alert: AttentionAlert): Promise<void> {
     if (!settings.get().sounds) return;
-    const a = this.player(alert.kind === 'blocked' ? 'request' : 'done');
+    const a = this.player(alert.kind !== 'done' ? 'request' : 'done');
     a.currentTime = 0;
     await a.play().catch(() => {
       // Not allowed yet (no touch since the page loaded): the toast still shows.
@@ -63,7 +63,7 @@ export class VibrateSink implements ClientNotifier {
   notify(alert: AttentionAlert): void {
     if (!settings.get().vibrate || typeof navigator === 'undefined' || !('vibrate' in navigator)) return;
     try {
-      navigator.vibrate(alert.kind === 'blocked' ? [90, 70, 90] : 60);
+      navigator.vibrate(alert.kind !== 'done' ? [90, 70, 90] : 60);
     } catch {
       // Not allowed without a recent touch.
     }

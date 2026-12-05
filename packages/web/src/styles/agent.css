@@ -376,14 +376,23 @@
 
 .conversation-empty {
   flex: 1;
+  /* Scrolls in its own room when the answer card is tall, rather than spilling over the card. */
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 8px;
   padding: 24px 32px;
   text-align: center;
   color: var(--dim);
+}
+.conv-empty-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .conversation-empty h3 {
   margin: 6px 0 0;
@@ -646,6 +655,51 @@
   color: var(--muted);
   font-size: 12.5px;
 }
+.approve-minimize {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -7px -6px -7px 0;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.approve-minimize:hover {
+  background: var(--hover);
+  color: var(--foreground);
+}
+/* The question minimized: a slim bar above the composer; the conversation above gets the room. */
+.approve-min {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 16px);
+  min-height: 44px;
+  margin: 8px 8px 0;
+  padding: 0 4px 0 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--blocked) 16%, var(--background));
+  border: 1px solid color-mix(in srgb, var(--blocked) 55%, var(--border));
+  color: var(--foreground);
+  font-size: 13.5px;
+  text-align: left;
+}
+.approve-min-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.approve-min-who {
+  color: var(--blocked);
+  font-weight: 600;
+}
+.approve-min .icon {
+  margin: 0 10px;
+  color: var(--blocked);
+}
 .approve-dismiss:hover {
   background: var(--hover);
   color: var(--foreground);
@@ -891,7 +945,7 @@
   color: var(--muted);
 }
 
-/* Hold an agent row: "Mark as unread" (components/UnreadMenu.tsx). */
+/* Hold a row: Mark as unread, Archive / Restore (components/RowMenu.tsx). */
 .unread-backdrop {
   position: fixed;
   inset: 0;

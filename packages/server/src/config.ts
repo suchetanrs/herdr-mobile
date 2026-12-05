@@ -1,7 +1,9 @@
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ClipboardReader } from './clipboard/clipboard.js';
 import { type NtfyConfig, ntfyConfigFrom } from './notify/ntfy.js';
+import type { ScreenAdapter } from './screen/adapter.js';
 import { parseOverrides } from './transcripts/locate.js';
 import { isLoopback, peerMatcher, resolveBind } from './transport/listen.js';
 
@@ -107,8 +109,30 @@ export interface Config {
    * scans /proc for `claude` processes and reads only the account name and plan of their .claude.json.
    */
   claudeAccounts?: boolean;
+  /**
+   * Alert once per Claude login when it hits its session/weekly usage limit or is logged out (HERDR_MOBILE_LIMIT_ALERTS=0
+   * turns it off): watches the local agents' transcripts. Absent: off.
+   */
+  limitAlerts?: boolean;
   /** Test hook: /proc. */
   procRoot?: string;
+  /**
+   * The laptop's screen lock indicator and remote lock/unlock (HERDR_MOBILE_SCREEN_ADAPTER: `logind`, the default
+   * from the environment; `fake`, in memory, for tests; `off`). Absent: off. Tests may pass an adapter.
+   */
+  screen?: 'logind' | 'fake' | 'off' | ScreenAdapter;
+  /** The power_supply dir the battery is read from (HERDR_MOBILE_POWER_SUPPLY, `off` hides it). Absent: off. */
+  powerSupply?: string;
+  /**
+   * The archive file shared with the desktop mods (HERDR_MOBILE_ARCHIVE_FILE, absolute, or `off`; default
+   * ~/.local/state/herdr-mobile/archived.json). Absent: off (nothing archived, no /api/archive).
+   */
+  archiveFile?: string;
+  /**
+   * The laptop's clipboard for `GET /api/clipboard` (HERDR_MOBILE_CLIPBOARD: `xclip`, the default from the environment;
+   * `file:<absolute path>`, that file's text, for tests; `off`). Absent: off. Tests may pass a reader.
+   */
+  clipboard?: 'xclip' | 'off' | `file:${string}` | ClipboardReader;
   /** Test hook: which agent commands are installed (default: asked of the user's interactive shell). */
   installedAgents?: { check(commands: readonly string[]): Promise<string[]> };
 }
@@ -187,5 +211,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowedHosts: list(env.HERDR_MOBILE_ALLOWED_HOSTS),
     ntfy: ntfyConfigFrom(env),
     claudeAccounts: env.HERDR_MOBILE_ACCOUNTS !== '0',
+    limitAlerts: env.HERDR_MOBILE_LIMIT_ALERTS !== '0',
+    screen: screenFrom(env.HERDR_MOBILE_SCREEN_ADAPTER),
+    powerSupply: env.HERDR_MOBILE_POWER_SUPPLY || '/sys/class/power_supply',
+    archiveFile:
+      env.HERDR_MOBILE_ARCHIVE_FILE === 'off' || (env.HERDR_MOBILE_ARCHIVE_FILE && path.isAbsolute(env.HERDR_MOBILE_ARCHIVE_FILE))
+        ? env.HERDR_MOBILE_ARCHIVE_FILE
+        : path.join(env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'herdr-mobile', 'archived.json'),
+    clipboard: clipboardFrom(env.HERDR_MOBILE_CLIPBOARD),
   };
+}
+
+function clipboardFrom(v: string | undefined): 'xclip' | 'off' | `file:${string}` {
+  if (v === undefined || v === '' || v === 'xclip') return 'xclip';
+  if (v === 'off' || v === '0') return 'off';
+  if (v.startsWith('file:') && path.isAbsolute(v.slice(5))) return v as `file:${string}`;
+  throw new Error(`HERDR_MOBILE_CLIPBOARD must be xclip, off or file:<absolute path>, got "${v}"`);
+}
+
+function screenFrom(v: string | undefined): 'logind' | 'fake' | 'off' {
+  if (v === undefined || v === '' || v === 'logind') return 'logind';
+  if (v === 'fake' || v === 'off') return v;
+  if (v === '0') return 'off';
+  throw new Error(`HERDR_MOBILE_SCREEN_ADAPTER must be logind, fake or off, got "${v}"`);
 }

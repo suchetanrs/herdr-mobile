@@ -96,8 +96,13 @@ export class FileBrowser {
   }
 
   isPrivate(real: string): boolean {
+    return this.privateCheck()(real);
+  }
+
+  /** isPrivate with the private places resolved once (for a walk over many paths). */
+  privateCheck(): (real: string) => boolean {
     const { dirs, files } = this.privateRoots();
-    return dirs.some((d) => within(real, d)) || files.includes(real);
+    return (real) => dirs.some((d) => within(real, d)) || files.includes(real);
   }
 
   /** The real path of what was typed; refuses private places. */
@@ -135,7 +140,7 @@ export class FileBrowser {
     return this.list(real, opts);
   }
 
-  private isPseudo(real: string): boolean {
+  isPseudo(real: string): boolean {
     return this.pseudo.some((r) => within(real, r));
   }
 
@@ -260,7 +265,7 @@ export class FileBrowser {
   }
 
   /** dev:ino of the files in the private folders (two levels; they hold a handful), for the hard-link check. */
-  private privateInodes(): Set<string> {
+  privateInodes(): Set<string> {
     const out = new Set<string>();
     const { dirs, files } = this.privateRoots();
     const add = (p: string) => {

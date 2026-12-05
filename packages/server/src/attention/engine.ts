@@ -121,8 +121,13 @@ export class AttentionEngine {
     this.pendingDone.delete(id);
   }
 
+  /** An alert decided elsewhere (Claude limits, limits/watcher.ts): kept for new clients and sent like the others. */
+  raise(alert: AttentionAlert): void {
+    this.fire(alert);
+  }
+
   private fire(alert: AttentionAlert): void {
-    const key = `${alert.terminalId}|${alert.kind}|${alert.turn}`;
+    const key = `${alert.terminalId}|${alert.kind}${alert.limit ? `:${alert.limit}` : ''}|${alert.turn}`;
     const last = this.lastFired.get(key);
     if (last !== undefined && alert.at - last < this.dedupeMs) return;
     this.lastFired.set(key, alert.at);

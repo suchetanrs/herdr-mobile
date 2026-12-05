@@ -1,5 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { type AgentAccount, type AgentStatus, emptyWorld, LOOKING_TTL_MS, type PatchOp, type World } from '@herdr-mobile/protocol';
+import {
+  type AgentAccount,
+  type AgentStatus,
+  type Battery,
+  emptyWorld,
+  LOOKING_TTL_MS,
+  type PatchOp,
+  type ScreenLock,
+  type World,
+} from '@herdr-mobile/protocol';
 import type { CoreClient, CoreNotification } from '../core/client.js';
 import type { CoreEvent, CoreSnapshot, CoreTerminal } from '../core/types.js';
 import { type Logger, silentLogger } from '../log.js';
@@ -70,6 +79,12 @@ export interface WorldStoreOptions {
   agentName?: (app: string) => string;
   /** See DeriveInput.busyOf. */
   busyOf?: (address: string) => boolean;
+  /** The laptop's screen lock (screen/monitor.ts); absent: the world has no `screen`. */
+  screen?: () => ScreenLock | null;
+  /** The laptop's battery (battery/battery.ts); absent: the world has no `battery`. */
+  battery?: () => Battery | null;
+  /** Archived space ids and terminal addresses (archive/store.ts); absent: nothing is archived. */
+  archived?: () => { spaces: ReadonlySet<string>; agents: ReadonlySet<string> };
   /** How often to ask the core for its machines (the desktop asks every 2.5 s); 0 = only on connect. */
   machinePollMs?: number;
   /** A client's `looking` counts this long unless it renews it (LOOKING_TTL_MS). */
@@ -116,6 +131,9 @@ export class WorldStore extends EventEmitter<StoreEvents> {
   private readonly transcriptOf: WorldStoreOptions['transcriptOf'];
   private readonly accountOf: WorldStoreOptions['accountOf'];
   private readonly busyOf: WorldStoreOptions['busyOf'];
+  private readonly screen: WorldStoreOptions['screen'];
+  private readonly battery: WorldStoreOptions['battery'];
+  private readonly archived: WorldStoreOptions['archived'];
   private readonly agentName: (app: string) => string;
   private readonly machinePollMs: number;
   private machineTimer: NodeJS.Timeout | null = null;
@@ -133,6 +151,9 @@ export class WorldStore extends EventEmitter<StoreEvents> {
     this.transcriptOf = opts.transcriptOf;
     this.accountOf = opts.accountOf;
     this.busyOf = opts.busyOf;
+    this.screen = opts.screen;
+    this.battery = opts.battery;
+    this.archived = opts.archived;
     this.agentName = opts.agentName ?? ((app) => agentName(app));
     this.machinePollMs = opts.machinePollMs ?? 2500;
     this.lookingTtlMs = opts.lookingTtlMs ?? LOOKING_TTL_MS;
@@ -148,6 +169,12 @@ export class WorldStore extends EventEmitter<StoreEvents> {
 
   get world(): World {
     return this.current;
+  }
+
+  /** Whether a space or terminal exists now (pruning the archive); null while the listing can't be trusted. */
+  knows(kind: 'space' | 'agent', id: string): boolean | null {
+    if (!this.client.connected || !this.listedOnce) return null;
+    return kind === 'space' ? Boolean(this.current.spaces[id]) : Boolean(this.table.get(id) ?? this.current.terminals[id]);
   }
 
   /** Raw core record (for modules that need more than the world shows). */
@@ -365,6 +392,19 @@ export class WorldStore extends EventEmitter<StoreEvents> {
       ...(this.busyOf ? { busyOf: this.busyOf } : {}),
       agentName: this.agentName,
     });
+    if (this.screen) next.screen = this.screen();
+    if (this.battery) next.battery = this.battery();
+    if (this.archived) {
+      const a = this.archived();
+      for (const id of a.spaces) {
+        const sp = next.spaces[id];
+        if (sp) next.spaces[id] = { ...sp, archived: true };
+      }
+      for (const id of a.agents) {
+        const t = next.terminals[id];
+        if (t) next.terminals[id] = { ...t, archived: true };
+      }
+    }
     const ops = diffWorld(this.current, next);
     this.current = next;
     if (ops.length > 0) this.emit('patch', ops, next);

@@ -65,8 +65,9 @@ read. Same limits as New space (one at a time, 6 per 10 minutes). Live check: `n
 
 ### Files
 
-The folder icon at the top of the spaces list (the sidebar's top on the desktop layout) opens the computer's files,
-read only, as the bridge's user. It starts in the folder shown last on that device (else the home folder). Type or
+The folder icon at the top of the spaces list (the sidebar's top on the desktop layout) opens the computer's files
+as the bridge's user (browse and download; the only write is Upload, below).
+It starts in the folder shown last on that device (else the home folder). Type or
 paste a path in the bar (`~`, `~/x`, `/abs/path`, or relative to the folder shown; Tab completes, Enter opens): a
 folder opens, a file downloads at once. Tap the path's parts (from `/`) to go back up, or the up arrow / home icon.
 Folders come first; tap a folder to open it, a file to download it. Hidden files (`.name`) show only with **Hidden**
@@ -79,7 +80,37 @@ symlink or hard link. Only regular files are sent, never devices, sockets, pipes
 (they're listed only). Downloads are `Content-Disposition: attachment` (UTF-8 name), `application/octet-stream`,
 `nosniff`, with `Content-Length` and one `Range`; each is logged with its path (never its content). Limits per device:
 240 listings a minute, 120 downloads per 10 minutes, 4 at once (8 for all devices); 20 000 entries read per folder.
-Nothing is ever written, moved or deleted.
+Nothing is ever moved or deleted, and only Upload writes.
+
+Folders download as a zip: the download button on a folder row opens a sheet with its file count and size, and (in a
+git repo) **Leave out gitignored files** (on by default; also leaves out `.git`). `GET /api/fs/zip/plan?path=&skipIgnored=1`
+counts, `GET /api/fs/zip?path=&skipIgnored=1` streams the zip (made on the fly, nothing on disk; `<folder>.zip`).
+Same rules as downloads: regular files only, symbolic links are never followed (listed in `_skipped.txt` inside the
+zip, with unreadable files and sockets/pipes/devices), never into /proc, /sys, /dev, and never the bridge's own folder
+or diagnostics file wherever they are in the tree. No size or file-count limit: archives over 4 GB, files over 4 GB
+and more than 65 535 files use Zip64 (only where needed, so small zips stay plain; iOS Files, Files by Google /
+Android, macOS, Windows 10+, 7-Zip and Info-ZIP `unzip` 6 all read it). The sheet warns above 500 MB. Counting for the
+sheet stops after 300 000 entries or 10 s and then says "at least N files, X+"; Download stays on and the zip takes
+everything. One zip at a time per device (2 in all), 30 per 10 minutes; each is logged with its path, file count and size.
+
+**Upload** (the upload icon at the end of the row under the path bar) sends files from the phone into the folder shown.
+It opens the phone's own picker with no type filter: iOS offers Photo Library, Take Photo or Video and Choose Files;
+Android its photo picker, files and camera. Pick several; they go one after another with a row each (percent, Done,
+Failed + Retry; Cancel stops the rest). When they're done the folder refreshes and the new files are highlighted. A
+name that's taken is never replaced: the upload is saved as "name (1).ext", "name (2).ext"... and the row says so.
+Note: iOS converts HEIC photos to JPEG when you pick them from Photos (unless the picker is set to keep originals);
+that's iOS, the bridge saves whatever bytes arrive.
+
+How: `POST /api/fs/upload?dir=&name=` with the raw file as the body (no multipart), streamed to a hidden temp file
+`.name.upload-<random>` in the same folder (created with O_EXCL, mode 0644 less the umask, never executable), then
+hard-linked to the first free name (link() never replaces anything; filesystems without hard links: O_EXCL claim +
+rename) and the temp file removed; a failed or dropped upload removes its temp file. No size limit and no buffering in
+memory. The folder must resolve (realpath) to an existing folder the bridge's user can write, never the bridge's own
+folder or a link into it, never /proc, /sys, /dev; private file names are skipped when numbering. The name keeps its
+last part only (no `/`, `\`, control characters; never `.` or `..`), at most 255 UTF-8 bytes (cut before the
+extension). Uploads are exempt from the 15 s whole-request timeout; one that sends nothing for 60 s is dropped. Limits
+per device: 2 at once (4 for all devices), 600 per 10 minutes. Each upload is logged with its folder, final name and
+size (never its content).
 
 ## Architecture
 
@@ -248,6 +279,46 @@ background (or one a background sub-agent waits on) still runs. The same scan lo
 while one is a Bash tool shell (`bash -c 'source …/shell-snapshots/snapshot-…'`), a finished agent shows as working,
 like my-agents, and its "finished" alert waits until that work ends (dropped if the agent takes a new turn or is seen
 meanwhile). A server left running in the background keeps the agent working until it stops.
+
+### Screen lock
+
+A padlock at the top left of the Spaces screen (the sidebar header on the desktop layout) shows the laptop's screen
+lock live: green while locked, red while unlocked. Tap red: the screen locks at once. Tap green: "Unlock screen?"
+(Unlock / Cancel), then it unlocks. The bridge finds the user's own graphical session in logind (`loginctl
+list-sessions` + `show-session`: this uid, `Type` wayland/x11, `Class=user`; a local one on a seat first, else a
+remote one such as GNOME Remote Login over RDP (`Remote=yes`, no seat, `State` active/online); the active one
+first), reads its `LockedHint`, re-reads on every login1 signal (`gdbus monitor --system`) with a 15 s backstop
+(2 s polling if the monitor can't run), and sends it in the world as `screen` (screen protocol 1; hidden when there
+is no such session or logind can't be asked). `POST /api/screen/lock|unlock` (session, cross-site guard, JSON only,
+10 per device per minute) runs `loginctl --no-ask-password lock-session|unlock-session <that id>` after checking
+again that the id is the user's graphical session; each is logged ("screen locked from iPhone · Safari"). logind lets
+a user lock/unlock their own sessions without polkit. `HERDR_MOBILE_SCREEN_ADAPTER=off` turns it off; `fake` (tests)
+keeps the state in memory and never touches the real screen. For a remote session the world says `remote: true`
+and the padlock and banner say "Remote session" (e.g. "Remote session is unlocked"): the laptop's own screen is
+separate and shows the login screen meanwhile.
+
+### Laptop clipboard
+
+The clipboard icon in the Spaces header (the sidebar header on the desktop layout) opens "Laptop clipboard": the
+laptop's current clipboard text (selectable), its size, Refresh, and Copy, which puts it on the phone's clipboard (over
+plain HTTP too). Laptop to phone only. `GET /api/clipboard` (session, cross-site guard, 30 per device per minute,
+no-store) runs `xclip -selection clipboard -t TARGETS -o`, then `-o` (fallback `-t UTF8_STRING -o`), within 3 s, with
+DISPLAY and XAUTHORITY from the bridge's environment or else from `systemctl --user show-environment`. Text only
+("The clipboard holds no text" for an image or files), at most 1 MB (the rest is cut, the sheet says so). It is read
+only when asked; the journal gets "clipboard read" with the byte count at debug level, never the text.
+`HERDR_MOBILE_CLIPBOARD=off` turns it off; `file:<path>` (tests) reads that file instead.
+
+### Archive / Restore
+
+Hold a space or an agent (right-click on a desktop browser) for Archive / Restore; on Herdr desktop, right-click a
+space in my-spaces ("Archive space") or an agent in my-agents ("Archive", next to "Mark as unread"). Archived spaces,
+and agents archived themselves or in an archived space, move into a folded "Archived" section at the bottom of each
+list, greyed; tap its header to unfold (remembered per list). It is visual only: everything keeps running and alerts
+as before. An agent in an archived space offers "Restore space". The state is one file,
+`~/.local/state/herdr-mobile/archived.json` (`{"version":1,"spaces":[...],"agents":[...]}`), written atomically by the
+bridge (`POST /api/archive`: session, cross-site guard, 60 per device per minute, the id must exist) and by the mods'
+`archive.py`; the bridge watches it, the mods read it every 2 s. Last writer wins; the bridge drops this machine's ids
+that no longer exist when it writes. `HERDR_MOBILE_ARCHIVE_FILE` (absolute path, or `off`) moves or disables it.
 
 ## Configuration
 

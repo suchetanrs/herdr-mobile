@@ -2,15 +2,17 @@ import type { TabView, TerminalView, World } from '@herdr-mobile/protocol';
 import { useMemo, useRef, useState } from 'react';
 import { AddButton, AddToSpace } from '../components/AddToSpace';
 import { AgentRow } from '../components/AgentRow';
+import { ArchivedSection } from '../components/ArchivedSection';
 import { Icon } from '../components/Icon';
 import { ProgramIcon } from '../components/ProgramIcon';
 import { AlertsButton, BackButton, FilesButton, Screen } from '../components/Screen';
 import { SpaceTile } from '../components/SpaceTile';
 import { StatusGlyph } from '../components/Status';
-import { useDrafts, useNow, useWorld } from '../hooks/app';
+import { useDrafts, useNow, useServices, useWorld } from '../hooks/app';
 import { useTapGuard } from '../hooks/gestures';
+import { setArchived } from '../lib/archive';
 import { folder, plural } from '../lib/format';
-import { leadOf, program, spaceCounts, spaceFolders, spaceOf, spaceTabs, type TabGroup, terminalName } from '../lib/model';
+import { leadOf, program, spaceCounts, spaceFolders, spaceOf, spaceTabs, splitArchived, type TabGroup, terminalName } from '../lib/model';
 import { back } from '../lib/router';
 
 /** Herdr's tab pill: program icon, the tab's name, a spinner while working, a dot when it wants you. */
@@ -59,7 +61,13 @@ export function SpaceScreen({ spaceId, embedded = false }: { spaceId: string; em
   const now = useNow();
   const drafts = useDrafts();
   const space = spaceOf(world, spaceId);
-  const groups = useMemo(() => spaceTabs(world, spaceId), [world, spaceId]);
+  const all = useMemo(() => spaceTabs(world, spaceId), [world, spaceId]);
+  // Archived agents fold into "Archived" at the bottom; in an archived space everything stays put under a note.
+  const { groups, archived } = useMemo(
+    () => (world.spaces[spaceId]?.archived ? { groups: all, archived: [] } : splitArchived(all)),
+    [world, spaceId, all],
+  );
+  const { toasts } = useServices();
   const sections = useRef(new Map<string, HTMLElement>());
   const stripGuard = useTapGuard<HTMLElement>();
   const [adding, setAdding] = useState(false);
@@ -111,7 +119,27 @@ export function SpaceScreen({ spaceId, embedded = false }: { spaceId: string; em
           ))}
         </nav>
       )}
-      {groups.length === 0 && (
+      {space.archived && (
+        <div className="archived-note">
+          <Icon name="archive" size={15} />
+          <span>This space is archived. Its agents keep running.</span>
+          <button
+            type="button"
+            className="btn btn-small"
+            onClick={() =>
+              setArchived({ kind: 'space', id: space.id, archived: false }).catch((e: Error) =>
+                toasts.show(
+                  { id: `archive-${Date.now()}`, title: 'Couldn’t restore that', body: e.message, level: 'error', terminalId: null },
+                  5000,
+                ),
+              )
+            }
+          >
+            Restore
+          </button>
+        </div>
+      )}
+      {all.length === 0 && (
         <div className="state-card">
           <Icon name="terminal" size={22} />
           <h3>No terminals here</h3>
@@ -169,6 +197,23 @@ export function SpaceScreen({ spaceId, embedded = false }: { spaceId: string; em
           ))
         ),
       )}
+      <ArchivedSection where="agents" count={archived.filter((r) => r.depth === 0).length}>
+        <div className="rows">
+          {archived.map((r) => {
+            const name = terminalName(r.t, world);
+            return (
+              <AgentRow
+                key={r.t.id}
+                row={r}
+                name={name}
+                detail={r.depth ? '' : rowDetail(r.t, name)}
+                draft={drafts.has(r.t.id)}
+                now={now}
+              />
+            );
+          })}
+        </div>
+      </ArchivedSection>
     </div>
   );
   if (embedded) return <div className="main-page">{body}</div>;

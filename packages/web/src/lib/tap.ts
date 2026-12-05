@@ -127,8 +127,9 @@ export function isTextField(el: EventTarget | null): el is HTMLElement {
  * only for a focus made while it is handling the person's touch. A tap normally focuses the field later, from
  * the mouse events iOS synthesizes after the touch, and in a home-screen app that step is where the keyboard
  * goes missing. Nothing is prevented: the caret still lands where the finger was, and a pan stays a scroll.
+ * `target`: the field to focus when the tap lands on something else (a button that opens the keyboard).
  */
-export function focusOnTap(field: HTMLElement): () => void {
+export function focusOnTap(field: HTMLElement, target: () => HTMLElement | null = () => field): () => void {
   let start: { id: number; x: number; y: number; at: number } | null = null;
   const down = (e: TouchEvent) => {
     const t = e.touches[0];
@@ -144,7 +145,8 @@ export function focusOnTap(field: HTMLElement): () => void {
     const t = s && Array.from(e.changedTouches).find((x) => x.identifier === s.id);
     if (!s || !t || e.touches.length > 0) return;
     if (Math.hypot(t.clientX - s.x, t.clientY - s.y) >= TAP_SLOP || performance.now() - s.at > 800) return;
-    if (document.activeElement !== field && isTextField(field)) field.focus();
+    const to = target();
+    if (to && document.activeElement !== to && isTextField(to)) to.focus();
   };
   const cancel = () => {
     start = null;
